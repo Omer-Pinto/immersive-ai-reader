@@ -1,0 +1,5 @@
+# Cloud LLM (BYO OpenAI key) for comprehension, local TTS for narration
+
+The model backend is split deliberately. The four text/image actions (summarize, explain, ask, image-explain) use a **cloud LLM via the user's own OpenAI API key** — comprehension quality is the core product value, and a weak local model fails exactly where it matters (dense technical prose, diagram reading, skip/keep judgment); image-explain needs multimodal, which local models barely do. The user supplies their OpenAI key (stored locally) and chooses the model in the UI (default `gpt-4o-mini`). OpenAI's API permits direct browser calls, so no proxy is required for a local-first app. Narration uses **local TTS** (ADR-0005), because voice quality from local models is already adequate once per-word sync is dropped. A fully-local LLM toggle is a later option, not v1. Text-action cost stays low because only small position-local windows are processed, never whole books.
+
+> Note: originally specified Anthropic/Claude; changed to OpenAI per the user's actual key/provider. The adapter is provider-shaped, so swapping back or supporting multiple providers later is cheap.

@@ -1,0 +1,733 @@
+"""FastAPI application — local-first PDF reading companion backend."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import logging
+import shutil
+import sqlite3
+import threading
+from pathlib import Path
+from typing import Callable
+
+import pymupdf
+
+logger = logging.getLogger(__name__)
+from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile
+from fastapi.responses import Response, StreamingResponse
+
+from .database import init_db
+from .extraction import extract_narration_text, extract_page_raw_text
+from .models import (
+    BookResponse,
+    ImportBookRequest,
+    NarrationPlanResponse,
+    NarrationTextResponse,
+    PageNarrationTextResponse,
+    PositionResponse,
+    SearchHit,
+    SectionResponse,
+    SetPositionRequest,
+)
+from .sections import (
+    get_current_section,
+    get_section_by_sec_id,
+    get_sections,
+)
+from .tts import DEFAULT_CACHE_DIR, TTSService
+
+# ---------------------------------------------------------------------------
+# Default paths (overridden in tests via dependency injection)
+# ---------------------------------------------------------------------------
+
+DEFAULT_DB_PATH = str(Path.home() / ".immersive_reader" / "library.db")
+DEFAULT_BOOKS_DIR = str(Path.home() / ".immersive_reader" / "books")
+DEFAULT_COVER_CACHE_DIR = str(Path.home() / ".immersive_reader" / "cover_cache")
+
+
+def _make_default_db_factory() -> Callable[[], sqlite3.Connection]:  # pragma: no cover
+    """Return a get_db that gives each THREAD its own sqlite3 connection.
+
+    uvicorn runs sync endpoints in a threadpool, so a single shared connection
+    is used concurrently from multiple threads — which corrupts cursor state
+    ("sqlite3.InterfaceError: bad parameter or other API misuse") and returns
+    wrong rows.  This is easy to trigger now that streaming narration fetches
+    many chunks concurrently.  Thread-local connections + WAL make concurrent
+    reads safe; writes serialize via SQLite's own file lock (busy_timeout).
+    """
+    _local = threading.local()
+    _init_lock = threading.Lock()
+
+    def _get_db() -> sqlite3.Connection:
+        conn = getattr(_local, "conn", None)
+        if conn is None:
+            Path(DEFAULT_DB_PATH).parent.mkdir(parents=True, exist_ok=True)
+            # Serialize the very first schema creation so two threads opening
+            # the DB at startup can't race on CREATE/ALTER.  init_db is
+            # idempotent, so each thread safely runs it for its own connection.
+            with _init_lock:
+                conn = init_db(DEFAULT_DB_PATH)
+            _local.conn = conn
+        return conn
+
+    return _get_db
+
+
+# ---------------------------------------------------------------------------
+# App factory — callers inject get_db, audio_cache_dir, books_dir for tests
+# ---------------------------------------------------------------------------
+
+
+def create_app(
+    get_db: Callable[[], sqlite3.Connection] | None = None,
+    audio_cache_dir: str | None = None,
+    books_dir: str | None = None,
+    cover_cache_dir: str | None = None,
+    warm: bool = False,
+) -> FastAPI:
+    if get_db is None:
+        get_db = _make_default_db_factory()  # pragma: no cover
+
+    _get_db = get_db  # local binding captured by closures below
+
+    # Resolved books storage directory
+    _books_dir = Path(books_dir if books_dir is not None else DEFAULT_BOOKS_DIR)
+
+    # TTS service — one instance per app, shared across requests
+    _tts = TTSService(
+        cache_dir=audio_cache_dir if audio_cache_dir is not None else DEFAULT_CACHE_DIR
+    )
+
+    # Cover thumbnail cache directory
+    _cover_cache_dir = Path(
+        cover_cache_dir if cover_cache_dir is not None else DEFAULT_COVER_CACHE_DIR
+    )
+    _cover_cache_dir.mkdir(parents=True, exist_ok=True)
+
+    app = FastAPI(title="Immersive Reader API", version="0.1.0")
+
+    # Optional startup warm-up (server.py enables; tests leave it off).  Loads
+    # the model and initializes espeak in a daemon thread so the first user
+    # "Listen" is fast.  Safe: _tts.warm() phonemizes under _ESPEAK_LOCK, so it
+    # cannot race a real request's phonemization (the old gibberish bug).
+    if warm:
+        @app.on_event("startup")  # pragma: no cover
+        async def _startup_warm() -> None:  # pragma: no cover
+            def _run() -> None:
+                try:
+                    logger.info("TTS warm-up started (background thread).")
+                    _tts.warm()
+                    logger.info("TTS warm-up complete.")
+                except Exception:
+                    logger.exception("TTS warm-up failed (non-fatal); first request loads lazily.")
+
+            threading.Thread(target=_run, daemon=True, name="tts-warmup").start()
+
+    # ------------------------------------------------------------------
+    # Internal helpers
+    # ------------------------------------------------------------------
+
+    def _sha256_of_bytes(data: bytes) -> str:
+        return hashlib.sha256(data).hexdigest()
+
+    def _sha256_of_path(path: Path) -> str:
+        return _sha256_of_bytes(path.read_bytes())
+
+    def _find_existing_by_hash(
+        content_hash: str, db: sqlite3.Connection
+    ) -> BookResponse | None:
+        """Return a BookResponse if this hash is already in the library."""
+        row = db.execute(
+            "SELECT id, title, author, page_count FROM books WHERE content_hash = ?",
+            (content_hash,),
+        ).fetchone()
+        if row is None:
+            return None
+        return BookResponse(
+            id=row["id"],
+            title=row["title"],
+            author=row["author"],
+            page_count=row["page_count"],
+        )
+
+    def _register_book(
+        title: str,
+        author: str,
+        path: str,
+        page_count: int,
+        content_hash: str,
+        db: sqlite3.Connection,
+    ) -> BookResponse:
+        """Insert book + position row and return a BookResponse."""
+        cur = db.execute(
+            "INSERT INTO books (title, author, path, page_count, content_hash) VALUES (?, ?, ?, ?, ?)",
+            (title, author, path, page_count, content_hash),
+        )
+        book_id = cur.lastrowid
+        db.execute(
+            "INSERT INTO positions (book_id, page) VALUES (?, 0)",
+            (book_id,),
+        )
+        db.commit()
+        return BookResponse(id=book_id, title=title, author=author, page_count=page_count)
+
+    # ------------------------------------------------------------------
+    # GET /books
+    # ------------------------------------------------------------------
+
+    @app.get("/books", response_model=list[BookResponse])
+    def list_books(db: sqlite3.Connection = Depends(_get_db)):
+        rows = db.execute(
+            "SELECT id, title, author, page_count FROM books ORDER BY id"
+        ).fetchall()
+        return [
+            BookResponse(
+                id=r["id"],
+                title=r["title"],
+                author=r["author"],
+                page_count=r["page_count"],
+            )
+            for r in rows
+        ]
+
+    # ------------------------------------------------------------------
+    # POST /books
+    # ------------------------------------------------------------------
+
+    @app.post("/books", response_model=BookResponse, status_code=201)
+    def import_book(body: ImportBookRequest, db: sqlite3.Connection = Depends(_get_db)):
+        pdf_path = Path(body.path)
+
+        if not pdf_path.exists():
+            raise HTTPException(status_code=422, detail="File not found")
+
+        if pdf_path.suffix.lower() != ".pdf":
+            raise HTTPException(status_code=422, detail="Path is not a .pdf file")
+
+        try:
+            doc = pymupdf.open(str(pdf_path))
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=f"Cannot open PDF: {exc}") from exc
+
+        page_count = doc.page_count
+        meta = doc.metadata or {}
+        meta_title = meta.get("title", "").strip()
+        title = meta_title if meta_title else pdf_path.stem
+        author = meta.get("author", "").strip()
+        doc.close()
+
+        # Dedupe by content hash — return existing book if already imported.
+        content_hash = _sha256_of_path(pdf_path)
+        existing = _find_existing_by_hash(content_hash, db)
+        if existing is not None:
+            return existing
+
+        return _register_book(title, author, str(pdf_path), page_count, content_hash, db)
+
+    # ------------------------------------------------------------------
+    # POST /books/upload
+    # ------------------------------------------------------------------
+
+    @app.post("/books/upload", response_model=BookResponse, status_code=201)
+    def upload_book(
+        file: UploadFile = File(...),
+        db: sqlite3.Connection = Depends(_get_db),
+    ):
+        """Upload a PDF via multipart/form-data.
+
+        Saves the file to the configured books directory, reads title and
+        page_count via PyMuPDF, dedupes by content hash, and registers the
+        book.  Returns the same shape as POST /books.
+        """
+        # Validate MIME type / extension before reading all bytes
+        filename = file.filename or ""
+        if not filename.lower().endswith(".pdf"):
+            raise HTTPException(
+                status_code=422, detail="Uploaded file must be a .pdf"
+            )
+
+        raw_bytes = file.file.read()
+        if not raw_bytes:
+            raise HTTPException(status_code=422, detail="Uploaded file is empty")
+
+        # Validate PDF magic bytes (basic check before calling PyMuPDF)
+        if not raw_bytes.startswith(b"%PDF"):
+            raise HTTPException(
+                status_code=422, detail="Uploaded file is not a valid PDF"
+            )
+
+        # Parse with PyMuPDF (operates on bytes via stream)
+        try:
+            doc = pymupdf.open(stream=raw_bytes, filetype="pdf")
+        except Exception as exc:
+            raise HTTPException(
+                status_code=422, detail=f"Cannot open uploaded PDF: {exc}"
+            ) from exc
+
+        page_count = doc.page_count
+        meta = doc.metadata or {}
+        meta_title = meta.get("title", "").strip()
+        stem = Path(filename).stem
+        title = meta_title if meta_title else stem
+        author = meta.get("author", "").strip()
+        doc.close()
+
+        # Dedupe by content hash — return existing book if already imported.
+        content_hash = _sha256_of_bytes(raw_bytes)
+        existing = _find_existing_by_hash(content_hash, db)
+        if existing is not None:
+            return existing
+
+        # Persist the bytes to the books directory
+        _books_dir.mkdir(parents=True, exist_ok=True)
+        dest_path = _books_dir / filename
+        # If a file with that name already exists (different hash), make unique
+        if dest_path.exists() and _sha256_of_path(dest_path) != content_hash:
+            base = Path(filename).stem
+            suffix = Path(filename).suffix
+            counter = 1
+            while dest_path.exists():
+                dest_path = _books_dir / f"{base}_{counter}{suffix}"
+                counter += 1
+
+        dest_path.write_bytes(raw_bytes)
+
+        return _register_book(title, author, str(dest_path), page_count, content_hash, db)
+
+    # ------------------------------------------------------------------
+    # DELETE /books/{id}
+    # ------------------------------------------------------------------
+
+    @app.delete("/books/{book_id}", status_code=204)
+    def delete_book(book_id: int, db: sqlite3.Connection = Depends(_get_db)):
+        """Remove a book and its associated position/section rows.
+
+        Returns 204 on success, 404 if the book id is not found.
+        Stored PDF files on disk are NOT removed (local-first: user owns files).
+        """
+        row = db.execute(
+            "SELECT id FROM books WHERE id = ?", (book_id,)
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Book not found")
+
+        db.execute("DELETE FROM sections WHERE book_id = ?", (book_id,))
+        db.execute("DELETE FROM positions WHERE book_id = ?", (book_id,))
+        db.execute("DELETE FROM books WHERE id = ?", (book_id,))
+        db.commit()
+        return Response(status_code=204)
+
+    # ------------------------------------------------------------------
+    # GET /books/{id}/file
+    # ------------------------------------------------------------------
+
+    @app.get("/books/{book_id}/file")
+    def get_book_file(book_id: int, db: sqlite3.Connection = Depends(_get_db)):
+        row = db.execute(
+            "SELECT path FROM books WHERE id = ?", (book_id,)
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Book not found")
+
+        pdf_path = Path(row["path"])
+        if not pdf_path.exists():
+            raise HTTPException(status_code=404, detail="PDF file missing from disk")
+
+        def _iter_pdf():
+            with open(pdf_path, "rb") as f:
+                while chunk := f.read(65536):
+                    yield chunk
+
+        return StreamingResponse(
+            _iter_pdf(),
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'inline; filename="{pdf_path.name}"'},
+        )
+
+    # ------------------------------------------------------------------
+    # GET /books/{id}/cover
+    # ------------------------------------------------------------------
+
+    # Target width for the cover thumbnail (pixels).  The scale factor is
+    # computed per-page so that page 0 is rendered at approximately this width.
+    _COVER_TARGET_WIDTH_PX = 400
+
+    @app.get("/books/{book_id}/cover")
+    def get_book_cover(book_id: int, db: sqlite3.Connection = Depends(_get_db)):
+        """Return a PNG thumbnail of page 0 of the book.
+
+        Rendered via PyMuPDF at ~400 px width.  The PNG is cached on disk
+        (keyed by book_id) so it is generated only once.  Returns 404 for
+        an unknown book id.
+        """
+        row = db.execute(
+            "SELECT path FROM books WHERE id = ?", (book_id,)
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Book not found")
+
+        # Stable cache path: one file per book_id (page 0 never changes).
+        cache_path = _cover_cache_dir / f"cover_{book_id}.png"
+        if cache_path.exists():
+            return Response(content=cache_path.read_bytes(), media_type="image/png")
+
+        pdf_path = Path(row["path"])
+        if not pdf_path.exists():
+            raise HTTPException(status_code=404, detail="PDF file missing from disk")
+
+        try:
+            doc = pymupdf.open(str(pdf_path))
+            page = doc[0]
+            scale = _COVER_TARGET_WIDTH_PX / page.rect.width
+            mat = pymupdf.Matrix(scale, scale)
+            pix = page.get_pixmap(matrix=mat)
+            png_bytes = pix.tobytes("png")
+            doc.close()
+        except Exception as exc:
+            raise HTTPException(
+                status_code=500, detail=f"Could not render cover: {exc}"
+            ) from exc
+
+        cache_path.write_bytes(png_bytes)
+        return Response(content=png_bytes, media_type="image/png")
+
+    # ------------------------------------------------------------------
+    # GET /books/{id}/position
+    # ------------------------------------------------------------------
+
+    @app.get("/books/{book_id}/position", response_model=PositionResponse)
+    def get_position(book_id: int, db: sqlite3.Connection = Depends(_get_db)):
+        book_row = db.execute(
+            "SELECT id FROM books WHERE id = ?", (book_id,)
+        ).fetchone()
+        if book_row is None:
+            raise HTTPException(status_code=404, detail="Book not found")
+
+        pos_row = db.execute(
+            "SELECT page FROM positions WHERE book_id = ?", (book_id,)
+        ).fetchone()
+        page = pos_row["page"] if pos_row else 0
+        return PositionResponse(page=page)
+
+    # ------------------------------------------------------------------
+    # PUT /books/{id}/position
+    # ------------------------------------------------------------------
+
+    @app.put("/books/{book_id}/position", response_model=PositionResponse)
+    def set_position(
+        book_id: int,
+        body: SetPositionRequest,
+        db: sqlite3.Connection = Depends(_get_db),
+    ):
+        book_row = db.execute(
+            "SELECT id FROM books WHERE id = ?", (book_id,)
+        ).fetchone()
+        if book_row is None:
+            raise HTTPException(status_code=404, detail="Book not found")
+
+        db.execute(
+            """
+            INSERT INTO positions (book_id, page) VALUES (?, ?)
+            ON CONFLICT(book_id) DO UPDATE SET page = excluded.page
+            """,
+            (book_id, body.page),
+        )
+        db.commit()
+        return PositionResponse(page=body.page)
+
+    # ------------------------------------------------------------------
+    # GET /books/{id}/sections
+    # ------------------------------------------------------------------
+
+    @app.get("/books/{book_id}/sections", response_model=list[SectionResponse])
+    def list_sections(book_id: int, db: sqlite3.Connection = Depends(_get_db)):
+        book_row = db.execute(
+            "SELECT id FROM books WHERE id = ?", (book_id,)
+        ).fetchone()
+        if book_row is None:
+            raise HTTPException(status_code=404, detail="Book not found")
+        return get_sections(book_id, db)
+
+    # ------------------------------------------------------------------
+    # GET /books/{id}/current-section?page=N
+    # ------------------------------------------------------------------
+
+    @app.get("/books/{book_id}/current-section", response_model=SectionResponse)
+    def current_section(
+        book_id: int,
+        page: int = Query(..., ge=0),
+        db: sqlite3.Connection = Depends(_get_db),
+    ):
+        book_row = db.execute(
+            "SELECT id FROM books WHERE id = ?", (book_id,)
+        ).fetchone()
+        if book_row is None:
+            raise HTTPException(status_code=404, detail="Book not found")
+
+        section = get_current_section(book_id, page, db)
+        if section is None:
+            raise HTTPException(status_code=404, detail="No sections found for this book")
+        return section
+
+    # ------------------------------------------------------------------
+    # GET /books/{id}/sections/{sec_id}/narration-text
+    # ------------------------------------------------------------------
+
+    @app.get(
+        "/books/{book_id}/sections/{sec_id}/narration-text",
+        response_model=NarrationTextResponse,
+    )
+    def narration_text(
+        book_id: int,
+        sec_id: str,
+        db: sqlite3.Connection = Depends(_get_db),
+    ):
+        book_row = db.execute(
+            "SELECT path FROM books WHERE id = ?", (book_id,)
+        ).fetchone()
+        if book_row is None:
+            raise HTTPException(status_code=404, detail="Book not found")
+
+        section = get_section_by_sec_id(book_id, sec_id, db)
+        if section is None:
+            raise HTTPException(status_code=404, detail="Section not found")
+
+        text = extract_narration_text(
+            book_row["path"],
+            section["start_page"],
+            section["end_page"],
+        )
+        return NarrationTextResponse(text=text)
+
+    # ------------------------------------------------------------------
+    # GET /books/{id}/sections/{sec_id}/audio
+    # ------------------------------------------------------------------
+
+    @app.get("/books/{book_id}/sections/{sec_id}/audio")
+    def section_audio(
+        book_id: int,
+        sec_id: str,
+        db: sqlite3.Connection = Depends(_get_db),
+    ):
+        book_row = db.execute(
+            "SELECT path FROM books WHERE id = ?", (book_id,)
+        ).fetchone()
+        if book_row is None:
+            raise HTTPException(status_code=404, detail="Book not found")
+
+        section = get_section_by_sec_id(book_id, sec_id, db)
+        if section is None:
+            raise HTTPException(status_code=404, detail="Section not found")
+
+        text = extract_narration_text(
+            book_row["path"],
+            section["start_page"],
+            section["end_page"],
+        )
+        if not text.strip():
+            raise HTTPException(
+                status_code=422,
+                detail="No narration text available for this section",
+            )
+
+        wav_bytes = _tts.synthesize(text)
+        return Response(content=wav_bytes, media_type="audio/wav")
+
+    # ------------------------------------------------------------------
+    # Helpers shared by page narration endpoints
+    # ------------------------------------------------------------------
+
+    def _get_book_path_and_count(
+        book_id: int, db: sqlite3.Connection
+    ) -> tuple[str, int]:
+        """Return (pdf_path, page_count) or raise 404 if book not found."""
+        row = db.execute(
+            "SELECT path, page_count FROM books WHERE id = ?", (book_id,)
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Book not found")
+        return row["path"], row["page_count"]
+
+    def _validate_page(page: int, page_count: int) -> None:
+        """Raise 404 if *page* is out of range for the book."""
+        if page < 0 or page >= page_count:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Page {page} out of range (book has {page_count} pages, 0-indexed 0–{page_count - 1})",
+            )
+
+    # ------------------------------------------------------------------
+    # GET /books/{id}/narration/text?page=N
+    # ------------------------------------------------------------------
+
+    @app.get(
+        "/books/{book_id}/narration/text",
+        response_model=PageNarrationTextResponse,
+    )
+    def page_narration_text(
+        book_id: int,
+        page: int = Query(..., ge=0),
+        db: sqlite3.Connection = Depends(_get_db),
+    ):
+        """Return cleaned, narration-ready text for a single 0-based page.
+
+        Applies the same extraction pipeline as the section endpoint (strip
+        headers/footers/captions/code, rejoin hyphens, join wrapped lines)
+        but scoped to exactly one page so the frontend can start narration
+        at the reader's current page and chain forward page-by-page.
+        """
+        pdf_path, page_count = _get_book_path_and_count(book_id, db)
+        _validate_page(page, page_count)
+
+        text = extract_narration_text(pdf_path, page, page)
+        return PageNarrationTextResponse(page=page, text=text)
+
+    # ------------------------------------------------------------------
+    # GET /books/{id}/narration/audio?page=N
+    # ------------------------------------------------------------------
+
+    @app.get("/books/{book_id}/narration/audio")
+    def page_narration_audio(
+        book_id: int,
+        page: int = Query(..., ge=0),
+        db: sqlite3.Connection = Depends(_get_db),
+    ):
+        """Return WAV bytes for a single 0-based page, cached per (book, page).
+
+        Cache key uses the page's cleaned narration text so that if the text
+        extraction result changes the audio is regenerated.  Repeat requests
+        with unchanged text return the cached file without invoking Kokoro.
+        """
+        pdf_path, page_count = _get_book_path_and_count(book_id, db)
+        _validate_page(page, page_count)
+
+        text = extract_narration_text(pdf_path, page, page)
+        if not text.strip():
+            raise HTTPException(
+                status_code=422,
+                detail=f"No narration text available for page {page}",
+            )
+
+        wav_bytes = _tts.synthesize(text)
+        return Response(content=wav_bytes, media_type="audio/wav")
+
+    # ------------------------------------------------------------------
+    # Streaming narration (issue 08): per-chunk playback so audio starts in
+    # ~2-3s instead of waiting for the whole page.
+    #
+    #   GET /narration/plan?page=N   -> { page, chunk_count }
+    #   GET /narration/chunk?page=N&i=K -> WAV bytes for chunk K
+    #
+    # The frontend fetches chunk 0 and starts playing it, then fetches the
+    # remaining chunks while chunk 0 plays.  Synthesis is far faster than
+    # playback, so later chunks are ready well before they are needed.
+    # ------------------------------------------------------------------
+
+    @app.get(
+        "/books/{book_id}/narration/plan",
+        response_model=NarrationPlanResponse,
+    )
+    def page_narration_plan(
+        book_id: int,
+        page: int = Query(..., ge=0),
+        db: sqlite3.Connection = Depends(_get_db),
+    ):
+        """Return the number of audio chunks for a single 0-based page."""
+        pdf_path, page_count = _get_book_path_and_count(book_id, db)
+        _validate_page(page, page_count)
+
+        text = extract_narration_text(pdf_path, page, page)
+        if not text.strip():
+            raise HTTPException(
+                status_code=422,
+                detail=f"No narration text available for page {page}",
+            )
+        return NarrationPlanResponse(page=page, chunk_count=_tts.plan(text))
+
+    @app.get("/books/{book_id}/narration/chunk")
+    def page_narration_chunk(
+        book_id: int,
+        page: int = Query(..., ge=0),
+        i: int = Query(..., ge=0, description="0-based chunk index within the page"),
+        db: sqlite3.Connection = Depends(_get_db),
+    ):
+        """Return WAV bytes for chunk *i* of a single 0-based page.
+
+        Each chunk is cached individually, so the whole-page endpoint and repeat
+        requests reuse the same audio.  Returns 404 for an out-of-range chunk
+        index and 422 when the page has no narration text.
+        """
+        pdf_path, page_count = _get_book_path_and_count(book_id, db)
+        _validate_page(page, page_count)
+
+        text = extract_narration_text(pdf_path, page, page)
+        if not text.strip():
+            raise HTTPException(
+                status_code=422,
+                detail=f"No narration text available for page {page}",
+            )
+        try:
+            wav_bytes = _tts.synthesize_chunk(text, i)
+        except IndexError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return Response(content=wav_bytes, media_type="audio/wav")
+
+    # ------------------------------------------------------------------
+    # GET /books/{id}/search?q=<term>
+    # ------------------------------------------------------------------
+
+    _SEARCH_MAX_HITS = 100
+    _SNIPPET_CONTEXT_CHARS = 120  # characters of context around the match
+
+    @app.get("/books/{book_id}/search", response_model=list[SearchHit])
+    def search_book(
+        book_id: int,
+        q: str = Query(..., min_length=1),
+        db: sqlite3.Connection = Depends(_get_db),
+    ):
+        """Case-insensitive full-book search over raw page text.
+
+        Returns up to 100 hits as [{page, snippet}] where *page* is the
+        0-based page index and *snippet* is a short surrounding context.
+        Raw (uncleaned) page text is used so that code blocks and headings
+        are also searchable.
+        """
+        row = db.execute(
+            "SELECT path, page_count FROM books WHERE id = ?", (book_id,)
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Book not found")
+
+        pdf_path: str = row["path"]
+        page_count: int = row["page_count"]
+        term_lower = q.lower()
+        hits: list[SearchHit] = []
+
+        import pymupdf as _pymupdf  # already imported at module level; alias for clarity
+
+        doc = _pymupdf.open(pdf_path)
+        try:
+            for pg_idx in range(page_count):
+                if len(hits) >= _SEARCH_MAX_HITS:
+                    break
+                raw = doc[pg_idx].get_text("text")
+                raw_lower = raw.lower()
+                pos = raw_lower.find(term_lower)
+                while pos != -1 and len(hits) < _SEARCH_MAX_HITS:
+                    # Build a surrounding snippet
+                    start = max(0, pos - _SNIPPET_CONTEXT_CHARS // 2)
+                    end = min(len(raw), pos + len(q) + _SNIPPET_CONTEXT_CHARS // 2)
+                    snippet = raw[start:end].replace("\n", " ").strip()
+                    if start > 0:
+                        snippet = "…" + snippet
+                    if end < len(raw):
+                        snippet = snippet + "…"
+                    hits.append(SearchHit(page=pg_idx, snippet=snippet))
+                    pos = raw_lower.find(term_lower, pos + 1)
+        finally:
+            doc.close()
+
+        return hits
+
+    return app

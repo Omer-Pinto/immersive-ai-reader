@@ -1,0 +1,287 @@
+/**
+ * E2E tests — Playwright tests for the unified AI panel.
+ *
+ * Network calls to api.openai.com are stubbed with page.route so no real
+ * API key or credits are required. The dev server gets a dummy
+ * VITE_OPENAI_API_KEY via playwright config so the panel reports a key.
+ *
+ * Model (single box):
+ *   - One textarea. Empty → summarise the current window; text → ask.
+ *   - Window: Selected text (DEFAULT) | Page(s) from here.
+ *   - Source: Book | Web | Both.
+ *   - Page mode marks covered pages orange; Selected text uses the native
+ *     blue highlight over the text layer (mirrored by a persistent overlay).
+ */
+import { test, expect } from "@playwright/test";
+import { resolve, dirname } from "path";
+import { fileURLToPath } from "url";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = dirname(__filename);
+const fixturePath = resolve(__dirname, "../fixtures/three-pages.pdf");
+
+const MOCK_RESULT = "This is a mocked AI response from the panel.";
+
+async function stubOpenAiApi(page: import("@playwright/test").Page): Promise<void> {
+  await page.route("https://api.openai.com/**", (route) => {
+    void route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ output_text: MOCK_RESULT }),
+    });
+  });
+}
+
+async function openFixturePdf(page: import("@playwright/test").Page): Promise<void> {
+  await page.goto("/");
+  await page.locator("#open-file").setInputFiles(fixturePath);
+  await expect(page.locator("#page-indicator")).toHaveText("Page 1 of 3", {
+    timeout: 15_000,
+  });
+}
+
+/**
+ * Reveal the Reader view without opening a document. The app is now
+ * library-first (the Reader is hidden until a book is opened), so panel-presence
+ * tests that don't need a PDF reveal the Reader shell directly.
+ */
+async function showReader(page: import("@playwright/test").Page): Promise<void> {
+  await page.goto("/");
+  await page.evaluate(() => {
+    document.querySelector("#library-view")?.setAttribute("hidden", "");
+    document.querySelector("#app")?.removeAttribute("hidden");
+  });
+}
+
+/** Switch to Page-window mode with N pages (default window is Selected text). */
+async function usePageWindow(
+  page: import("@playwright/test").Page,
+  n = 2
+): Promise<void> {
+  await page.locator("#ai-granularity-page").check();
+  await page.locator("#ai-num-n").fill(String(n));
+}
+
+// ------------------------------------------------------------------
+// Panel presence
+// ------------------------------------------------------------------
+
+test.describe("AI panel — presence", () => {
+  test("AI panel + Run button are visible after load", async ({ page }) => {
+    await showReader(page);
+    await expect(page.locator("#ai-panel")).toBeVisible();
+    await expect(page.locator("#ai-run-btn")).toBeVisible();
+  });
+
+  test("the single ask box is always visible with the summarise-by-default hint", async ({
+    page,
+  }) => {
+    await showReader(page);
+    const box = page.locator("#ai-question");
+    await expect(box).toBeVisible();
+    await expect(box).toHaveAttribute("placeholder", /summari[sz]e nicely/i);
+  });
+
+  test("there are no Summarize/Ask mode radios (one box now)", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.locator("#ai-mode-summarize")).toHaveCount(0);
+    await expect(page.locator("#ai-mode-ask")).toHaveCount(0);
+  });
+
+  test("key status shows 'OpenAI key loaded from .env' when env key is set", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await expect(page.locator("#ai-key-status")).toHaveText(
+      "OpenAI key loaded from .env"
+    );
+  });
+});
+
+// ------------------------------------------------------------------
+// Granularity (Window) controls
+// ------------------------------------------------------------------
+
+test.describe("AI panel — window", () => {
+  test.beforeEach(async ({ page }) => {
+    await showReader(page);
+  });
+
+  test("Selected text is the default window; the pick hint shows", async ({ page }) => {
+    await expect(page.locator("#ai-granularity-selection")).toBeChecked();
+    await expect(page.locator("#ai-select-hint")).toBeVisible();
+    await expect(page.locator("#ai-num-wrap")).toBeHidden();
+  });
+
+  test("there is no Chapter window option", async ({ page }) => {
+    await expect(page.locator("#ai-granularity-chapter")).toHaveCount(0);
+  });
+
+  test("choosing Page reveals the inline page count, defaulting to 1", async ({ page }) => {
+    await page.locator("#ai-granularity-page").check();
+    await expect(page.locator("#ai-num-wrap")).toBeVisible();
+    await expect(page.locator("#ai-num-n")).toHaveValue("1");
+    await expect(page.locator("#ai-select-hint")).toBeHidden();
+  });
+});
+
+// ------------------------------------------------------------------
+// Source (grounding) + model
+// ------------------------------------------------------------------
+
+test.describe("AI panel — source & model", () => {
+  test.beforeEach(async ({ page }) => {
+    await showReader(page);
+  });
+
+  test("Book is selected by default; Web and Both are disabled for now", async ({ page }) => {
+    await expect(page.locator("#ai-source-book")).toBeChecked();
+    await expect(page.locator("#ai-source-web")).toBeDisabled();
+    await expect(page.locator("#ai-source-both")).toBeDisabled();
+  });
+
+  test("model is a <select> defaulting to gpt-5.5 and persists across reload", async ({
+    page,
+  }) => {
+    const tag = await page.locator("#ai-model").evaluate((el) => el.tagName.toLowerCase());
+    expect(tag).toBe("select");
+    await expect(page.locator("#ai-model")).toHaveValue("gpt-5.5");
+    await page.locator("#ai-model").selectOption("gpt-5.4-mini");
+    await page.reload();
+    await expect(page.locator("#ai-model")).toHaveValue("gpt-5.4-mini");
+  });
+});
+
+// ------------------------------------------------------------------
+// Summarise (empty box) + Book — Page window
+// ------------------------------------------------------------------
+
+test.describe("AI panel — Summarise + Book (mocked)", () => {
+  test.beforeEach(async ({ page }) => {
+    await stubOpenAiApi(page);
+    await openFixturePdf(page);
+  });
+
+  test("empty box + Page window + Run summarises and shows the result", async ({ page }) => {
+    await usePageWindow(page, 2);
+    await page.locator("#ai-run-btn").click();
+    await expect(page.locator("#ai-result")).toHaveText(MOCK_RESULT, { timeout: 10_000 });
+    await expect(page.locator("#ai-status")).toHaveText("Done.");
+    await expect(page.locator("#ai-run-btn")).toBeEnabled();
+  });
+
+  test("page-mode summarise marks the summarised pages in orange", async ({ page }) => {
+    await usePageWindow(page, 2);
+    await page.locator("#ai-run-btn").click();
+    await expect(page.locator("#ai-result")).toHaveText(MOCK_RESULT, { timeout: 10_000 });
+    await expect(page.locator(".page-mark")).toHaveCount(2);
+  });
+
+  test("Selected-text window with no selection is rejected", async ({ page }) => {
+    // Default window is Selected text; nothing highlighted yet.
+    await page.locator("#ai-run-btn").click();
+    await expect(page.locator("#ai-status")).toHaveText(/Highlight some text/i);
+  });
+});
+
+// ------------------------------------------------------------------
+// Ask (typed question) + Book
+// ------------------------------------------------------------------
+
+test.describe("AI panel — Ask + Book (mocked)", () => {
+  test.beforeEach(async ({ page }) => {
+    await stubOpenAiApi(page);
+    await openFixturePdf(page);
+  });
+
+  test("typing a question over a Page window + Run shows a result", async ({ page }) => {
+    await usePageWindow(page, 2);
+    await page.locator("#ai-question").fill("What is the main idea?");
+    await page.locator("#ai-run-btn").click();
+    await expect(page.locator("#ai-result")).toHaveText(MOCK_RESULT, { timeout: 10_000 });
+  });
+});
+
+// ------------------------------------------------------------------
+// Source behaviour
+// ------------------------------------------------------------------
+
+test.describe("AI panel — source behaviour", () => {
+  // NOTE: Web/Both are disabled in the UI pending re-spec (issue 11), so the
+  // web_search request wiring is covered at the unit level (tests/unit/llm.test.ts),
+  // not here.
+
+  test("Book source does NOT include web_search in the request tools", async ({ page }) => {
+    let capturedBody: Record<string, unknown> | null = null;
+    await page.route("https://api.openai.com/**", async (route) => {
+      capturedBody = JSON.parse(route.request().postData() ?? "{}") as Record<string, unknown>;
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ output_text: MOCK_RESULT }),
+      });
+    });
+
+    await openFixturePdf(page);
+    await usePageWindow(page, 1);
+    await page.locator("#ai-run-btn").click();
+    await expect(page.locator("#ai-result")).toHaveText(MOCK_RESULT, { timeout: 10_000 });
+
+    const tools = capturedBody!["tools"] as Array<{ type: string }> | undefined;
+    expect(tools?.some((t) => t.type === "web_search") ?? false).toBe(false);
+  });
+
+  test("selected model is sent in the request body", async ({ page }) => {
+    let capturedModel: string | undefined;
+    await page.route("https://api.openai.com/**", async (route) => {
+      const body = JSON.parse(route.request().postData() ?? "{}") as { model?: string };
+      capturedModel = body.model;
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ output_text: MOCK_RESULT }),
+      });
+    });
+
+    await openFixturePdf(page);
+    await usePageWindow(page, 1);
+    await page.locator("#ai-model").selectOption("gpt-5.4-mini");
+    await page.locator("#ai-run-btn").click();
+    await expect(page.locator("#ai-result")).toHaveText(MOCK_RESULT, { timeout: 10_000 });
+    expect(capturedModel).toBe("gpt-5.4-mini");
+  });
+});
+
+// ------------------------------------------------------------------
+// Reading keeps working while panel is open
+// ------------------------------------------------------------------
+
+test.describe("AI panel — reading still works while panel is open", () => {
+  test.beforeEach(async ({ page }) => {
+    await stubOpenAiApi(page);
+    await openFixturePdf(page);
+  });
+
+  test("clicking Next page still works while the AI panel is open", async ({ page }) => {
+    await usePageWindow(page, 1);
+    await page.locator("#ai-run-btn").click();
+    await expect(page.locator("#ai-result")).toHaveText(MOCK_RESULT, { timeout: 10_000 });
+    await page.locator("#btn-next").click();
+    await expect(page.locator("#page-indicator")).toHaveText("Page 2 of 3", { timeout: 10_000 });
+  });
+
+  test("layout invariant: canvas-container is still scrollable while panel is open", async ({
+    page,
+  }) => {
+    const metrics = await page.evaluate(() => {
+      const c = document.querySelector("#canvas-container") as HTMLElement;
+      return {
+        clientHeight: c.clientHeight,
+        scrollHeight: c.scrollHeight,
+        viewportH: window.innerHeight,
+      };
+    });
+    expect(metrics.clientHeight).toBeLessThanOrEqual(metrics.viewportH);
+    expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight);
+  });
+});

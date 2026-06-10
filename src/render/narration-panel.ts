@@ -1,0 +1,531 @@
+/**
+ * narration-panel — streaming neural-TTS narration bar (kokoro via backend).
+ *
+ * Replaces the old robotic Web Speech narrator with the backend's neural voice
+ * (ADR-0009). A page's narration is synthesized as a sequence of small audio
+ * CHUNKS; the bar fetches the chunk plan, plays chunk 0 the moment it's ready
+ * (~2-3 s on a cold page instead of 10-25 s), and prefetches the rest while
+ * earlier chunks play. Synthesis runs faster than playback, so later chunks are
+ * ready before they're needed → continuous audio. To the reader it's one
+ * continuous page with a page-level timeline; at the end of a page it
+ * auto-advances. Coarse page highlight only (ADR-0005), follow-along scroll.
+ *
+ * Ported from the sibling project's React NarratorBar to vanilla TS. Backend
+ * pages are 0-based; the reader is 1-based — this module owns the ±1 mapping.
+ */
+import type { Reader } from "../core/reader.js";
+import { getNarrationPlan, pageChunkUrl } from "../core/api.js";
+
+// ------------------------------------------------------------------
+// Types
+// ------------------------------------------------------------------
+
+export interface NarrationViewControls {
+  /** Coarsely highlight the page currently being narrated (1-based, green). */
+  markNarrating(page: number): void;
+  /** Remove the narration highlight. */
+  clearNarrating(): void;
+  /** Scroll the reader to a page (1-based) so it follows the narration. */
+  goToPage(n: number): void;
+}
+
+export interface NarrationPanelOptions {
+  /** The reader column (must contain the <nav>); the bar is inserted after it. */
+  container: HTMLElement;
+  /** The headless reader — used to read the current Position. */
+  reader: Reader;
+  /** Renderer controls for the follow-along highlight + scroll. */
+  view?: NarrationViewControls;
+}
+
+/** Controller returned to the app shell. */
+export interface NarrationPanelController {
+  /** Bind narration to a book (0-based pages internally). Stops any playback. */
+  setBook(bookId: number, pageCount: number): void;
+  /** Stop playback and unbind (e.g. when returning to the Library). */
+  reset(): void;
+}
+
+type Status = "idle" | "generating" | "playing" | "paused" | "error";
+
+interface ChunkState {
+  url: string;
+  /** Seconds; 0 until the chunk's metadata has been probed. */
+  duration: number;
+  ready: boolean;
+}
+
+const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 2];
+
+function formatTime(seconds: number): string {
+  if (!isFinite(seconds) || isNaN(seconds)) return "0:00";
+  const m = Math.floor(seconds / 60);
+  const s = Math.floor(seconds % 60);
+  return `${m}:${s.toString().padStart(2, "0")}`;
+}
+
+// ------------------------------------------------------------------
+// Bootstrap
+// ------------------------------------------------------------------
+
+export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelController {
+  const { container, reader, view } = opts;
+
+  injectStyles();
+
+  const bar = document.createElement("div");
+  bar.id = "narration-bar";
+  bar.setAttribute("aria-label", "Narration controls");
+  bar.innerHTML = buildBarHTML();
+
+  const nav = container.querySelector("nav");
+  if (nav?.nextSibling) container.insertBefore(bar, nav.nextSibling);
+  else container.appendChild(bar);
+
+  const audio = bar.querySelector<HTMLAudioElement>("#narrate-audio")!;
+  const playBtn = bar.querySelector<HTMLButtonElement>("#narrate-play")!;
+  const stopBtn = bar.querySelector<HTMLButtonElement>("#narrate-stop")!;
+  const prevBtn = bar.querySelector<HTMLButtonElement>("#narrate-prev")!;
+  const nextBtn = bar.querySelector<HTMLButtonElement>("#narrate-next")!;
+  const rateSel = bar.querySelector<HTMLSelectElement>("#narrate-rate")!;
+  const seek = bar.querySelector<HTMLInputElement>("#narrate-seek")!;
+  const elapsedEl = bar.querySelector<HTMLElement>("#narrate-elapsed")!;
+  const durationEl = bar.querySelector<HTMLElement>("#narrate-duration")!;
+  const followCb = bar.querySelector<HTMLInputElement>("#narrate-follow")!;
+  const statusEl = bar.querySelector<HTMLElement>("#narrate-status")!;
+
+  // ---- Bound book ----
+  let bookId: number | null = null;
+  let pageCount = 0;
+
+  // ---- Narration state ----
+  let status: Status = "idle";
+  let narratingPage = 0; // 0-based
+  let playbackRate = 1;
+
+  // ---- Per-page chunk playlist ----
+  let chunkCount = 0;
+  let chunks: ChunkState[] = [];
+  let currentChunk = 0;
+  let waitingForChunk: number | null = null;
+  let autoPlay = true;
+  let pendingSeekOffset: number | null = null;
+  // Incremented on every page load / stop; stale async probe callbacks bail.
+  let loadToken = 0;
+
+  // ------------------------------------------------------------------
+  // UI sync
+  // ------------------------------------------------------------------
+
+  function setStatus(s: Status): void {
+    status = s;
+    updateControls();
+  }
+
+  function updateControls(): void {
+    const active = status !== "idle"; // a narration session is running
+    const playing = status === "playing";
+    playBtn.textContent = playing ? "⏸ Pause" : "▶ Play";
+    playBtn.disabled = bookId === null;
+    stopBtn.disabled = !active;
+    prevBtn.disabled = !active || narratingPage <= 0;
+    nextBtn.disabled = !active || narratingPage >= pageCount - 1;
+    seek.disabled = !active;
+
+    if (status === "generating") statusEl.textContent = `Generating page ${narratingPage + 1}…`;
+    else if (status === "playing") statusEl.textContent = `Reading page ${narratingPage + 1}`;
+    else if (status === "paused") statusEl.textContent = `Paused — page ${narratingPage + 1}`;
+    else if (status === "error") statusEl.textContent = "Narration error.";
+    else statusEl.textContent = bookId === null ? "Open a book to listen." : "";
+  }
+
+  function cumulativeBefore(i: number): number {
+    let s = 0;
+    for (let k = 0; k < i && k < chunks.length; k++) s += chunks[k]?.duration || 0;
+    return s;
+  }
+
+  function recomputeDuration(): void {
+    let s = 0;
+    for (const c of chunks) s += c?.duration || 0;
+    durationEl.textContent = formatTime(s);
+    seek.max = String(s > 0 ? s : 100);
+  }
+
+  function setElapsed(t: number): void {
+    elapsedEl.textContent = formatTime(t);
+    if (!seek.matches(":active")) seek.value = String(t);
+  }
+
+  // ------------------------------------------------------------------
+  // Chunk playback
+  // ------------------------------------------------------------------
+
+  function expectedSrcSuffix(): string {
+    return pageChunkUrl(bookId!, narratingPage, currentChunk);
+  }
+
+  function srcIsCurrent(): boolean {
+    return audio.src.endsWith(expectedSrcSuffix());
+  }
+
+  function playChunk(i: number, auto: boolean): void {
+    if (bookId === null) return;
+    const url = pageChunkUrl(bookId, narratingPage, i);
+    if (!chunks[i]) chunks[i] = { url, duration: 0, ready: false };
+    currentChunk = i;
+    autoPlay = auto;
+    audio.src = url;
+    audio.playbackRate = playbackRate;
+    audio.load();
+  }
+
+  /**
+   * Probe chunk `i` with a throwaway Audio element: records its duration and
+   * warms the server cache so the main element plays it instantly. Chains to
+   * i+1 to stay synth-ahead of playback.
+   */
+  function probeChunk(page: number, i: number, token: number): void {
+    if (bookId === null || token !== loadToken) return;
+    if (i < 0 || i >= chunkCount) return;
+    const existing = chunks[i];
+    if (existing?.ready) {
+      probeChunk(page, i + 1, token);
+      return;
+    }
+    const url = pageChunkUrl(bookId, page, i);
+    chunks[i] = { url, duration: existing?.duration || 0, ready: false };
+
+    const probe = new Audio();
+    probe.preload = "metadata";
+    const cleanup = (): void => {
+      probe.removeEventListener("loadedmetadata", onMeta);
+      probe.removeEventListener("error", onErr);
+      probe.removeAttribute("src");
+    };
+    const onMeta = (): void => {
+      cleanup();
+      if (token !== loadToken) return;
+      const d = isFinite(probe.duration) ? probe.duration : 0;
+      chunks[i] = { url, duration: d, ready: true };
+      recomputeDuration();
+      if (waitingForChunk === i) {
+        waitingForChunk = null;
+        playChunk(i, true);
+      }
+      probeChunk(page, i + 1, token);
+    };
+    const onErr = (): void => {
+      cleanup();
+      // Leave un-ready; retried when actually needed (ended handler re-probes).
+    };
+    probe.addEventListener("loadedmetadata", onMeta);
+    probe.addEventListener("error", onErr);
+    probe.src = url;
+  }
+
+  function showPage(page: number): void {
+    narratingPage = page;
+    view?.markNarrating(page + 1);
+    if (followCb.checked) view?.goToPage(page + 1);
+  }
+
+  function loadPage(page: number, auto: boolean): void {
+    if (bookId === null) return;
+    const token = ++loadToken;
+
+    chunkCount = 0;
+    chunks = [];
+    currentChunk = 0;
+    waitingForChunk = null;
+    pendingSeekOffset = null;
+    autoPlay = auto;
+
+    audio.pause();
+    audio.removeAttribute("src");
+    audio.load();
+
+    showPage(page);
+    setStatus("generating");
+    setElapsed(0);
+    durationEl.textContent = "0:00";
+
+    getNarrationPlan(bookId, page)
+      .then((plan) => {
+        if (token !== loadToken) return;
+        chunkCount = plan.chunk_count;
+        if (chunkCount <= 0) {
+          advancePastEmptyPage(page);
+          return;
+        }
+        playChunk(0, auto);
+        probeChunk(page, 1, token);
+      })
+      .catch((err: unknown) => {
+        if (token !== loadToken) return;
+        if (String(err).includes("422")) {
+          advancePastEmptyPage(page);
+          return;
+        }
+        setStatus("error");
+      });
+  }
+
+  function advancePastEmptyPage(page: number): void {
+    const next = page + 1;
+    if (next >= pageCount) {
+      finish();
+      return;
+    }
+    loadPage(next, true);
+  }
+
+  function finish(): void {
+    setStatus("idle");
+    view?.clearNarrating();
+    statusEl.textContent = "Finished narrating.";
+  }
+
+  // ------------------------------------------------------------------
+  // Audio element events
+  // ------------------------------------------------------------------
+
+  audio.addEventListener("canplay", () => {
+    if (!srcIsCurrent()) return;
+    const i = currentChunk;
+    if (isFinite(audio.duration) && audio.duration > 0) {
+      chunks[i] = { url: chunks[i]?.url ?? audio.src, duration: audio.duration, ready: true };
+      recomputeDuration();
+    }
+    if (pendingSeekOffset != null) {
+      audio.currentTime = Math.min(
+        pendingSeekOffset,
+        isFinite(audio.duration) ? audio.duration : pendingSeekOffset
+      );
+      pendingSeekOffset = null;
+    }
+    if (autoPlay) {
+      setStatus("playing");
+      audio.play().catch(() => setStatus("paused"));
+    } else {
+      setStatus("paused");
+    }
+  });
+
+  audio.addEventListener("timeupdate", () => {
+    setElapsed(cumulativeBefore(currentChunk) + audio.currentTime);
+  });
+
+  audio.addEventListener("ended", () => {
+    if (!srcIsCurrent()) return;
+    const next = currentChunk + 1;
+    if (next < chunkCount) {
+      if (chunks[next]?.ready) {
+        playChunk(next, true);
+      } else {
+        waitingForChunk = next;
+        setStatus("generating");
+        probeChunk(narratingPage, next, loadToken);
+      }
+      return;
+    }
+    // End of page → auto-advance.
+    const nextPage = narratingPage + 1;
+    if (nextPage >= pageCount) {
+      finish();
+      return;
+    }
+    loadPage(nextPage, true);
+  });
+
+  audio.addEventListener("error", () => {
+    if (!srcIsCurrent()) return;
+    setStatus("error");
+  });
+
+  // ------------------------------------------------------------------
+  // Transport
+  // ------------------------------------------------------------------
+
+  playBtn.addEventListener("click", () => {
+    if (bookId === null) return;
+    if (status === "idle" || status === "error") {
+      loadPage(reader.position.page - 1, true); // reader page is 1-based
+    } else if (status === "playing") {
+      audio.pause();
+      setStatus("paused");
+    } else if (status === "paused") {
+      audio.play().catch(() => {});
+      setStatus("playing");
+    }
+  });
+
+  stopBtn.addEventListener("click", () => stopPlayback("Stopped."));
+
+  function stopPlayback(message: string): void {
+    loadToken++; // invalidate in-flight probes
+    audio.pause();
+    audio.removeAttribute("src");
+    audio.load();
+    setStatus("idle");
+    view?.clearNarrating();
+    statusEl.textContent = message;
+  }
+
+  prevBtn.addEventListener("click", () => {
+    if (status === "idle") return;
+    loadPage(Math.max(0, narratingPage - 1), true);
+  });
+  nextBtn.addEventListener("click", () => {
+    if (status === "idle") return;
+    loadPage(Math.min(pageCount - 1, narratingPage + 1), true);
+  });
+
+  rateSel.addEventListener("change", () => {
+    playbackRate = parseFloat(rateSel.value);
+    audio.playbackRate = playbackRate;
+  });
+
+  seek.addEventListener("change", () => {
+    if (status === "idle") return;
+    const target = parseFloat(seek.value); // page-level seconds
+    let acc = 0;
+    let c = 0;
+    for (c = 0; c < chunkCount; c++) {
+      const d = chunks[c]?.duration || 0;
+      if (acc + d > target || c === chunkCount - 1) break;
+      acc += d;
+    }
+    const offset = Math.max(0, target - acc);
+    if (c === currentChunk) {
+      audio.currentTime = offset;
+    } else if (chunks[c]?.ready) {
+      pendingSeekOffset = offset;
+      playChunk(c, status === "playing");
+    }
+    setElapsed(target);
+  });
+
+  updateControls();
+
+  // ------------------------------------------------------------------
+  // Controller
+  // ------------------------------------------------------------------
+
+  return {
+    setBook(id: number, count: number): void {
+      stopPlayback("");
+      bookId = id;
+      pageCount = count;
+      updateControls();
+    },
+    reset(): void {
+      stopPlayback("");
+      bookId = null;
+      pageCount = 0;
+      updateControls();
+    },
+  };
+}
+
+// ------------------------------------------------------------------
+// HTML template
+// ------------------------------------------------------------------
+
+function buildBarHTML(): string {
+  const speedOptions = SPEED_OPTIONS.map(
+    (s) => `<option value="${s}"${s === 1 ? " selected" : ""}>${s}×</option>`
+  ).join("");
+  return `
+    <div class="narrate-inner">
+      <span class="narrate-title">🔊 Listen</span>
+      <button id="narrate-prev" class="narrate-btn" aria-label="Narrate previous page">⏮</button>
+      <button id="narrate-play" class="narrate-btn narrate-btn--primary" aria-label="Play narration">▶ Play</button>
+      <button id="narrate-next" class="narrate-btn" aria-label="Narrate next page">⏭</button>
+      <button id="narrate-stop" class="narrate-btn" aria-label="Stop narration">⏹ Stop</button>
+      <span id="narrate-elapsed" class="narrate-time">0:00</span>
+      <input id="narrate-seek" class="narrate-seek" type="range" min="0" max="100" step="0.5" value="0" aria-label="Seek narration" />
+      <span id="narrate-duration" class="narrate-time">0:00</span>
+      <label class="narrate-field">Speed
+        <select id="narrate-rate" class="narrate-select" aria-label="Playback speed">${speedOptions}</select>
+      </label>
+      <label class="narrate-field"><input id="narrate-follow" type="checkbox" checked /> Follow</label>
+      <span id="narrate-status" class="narrate-status" aria-live="polite"></span>
+      <audio id="narrate-audio" aria-hidden="true"></audio>
+    </div>
+  `;
+}
+
+// ------------------------------------------------------------------
+// Styles
+// ------------------------------------------------------------------
+
+function injectStyles(): void {
+  if (document.getElementById("narration-bar-styles")) return;
+  const style = document.createElement("style");
+  style.id = "narration-bar-styles";
+  style.textContent = `
+    #narration-bar {
+      flex-shrink: 0;
+      width: 100%;
+      padding: 0.5rem 1.5rem;
+      background: #16213e;
+      border-top: 1px solid #0f3460;
+    }
+    .narrate-inner {
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+      flex-wrap: wrap;
+    }
+    .narrate-title {
+      font-size: 0.85rem;
+      font-weight: 600;
+      color: #8ee0b0;
+    }
+    .narrate-btn {
+      padding: 0.35rem 0.7rem;
+      background: #0f3460;
+      color: #e0e0e0;
+      border: none;
+      border-radius: 4px;
+      cursor: pointer;
+      font-size: 0.85rem;
+    }
+    .narrate-btn:hover:not(:disabled) { background: #1a5276; }
+    .narrate-btn--primary { background: #1e7a4d; }
+    .narrate-btn--primary:hover:not(:disabled) { background: #259660; }
+    .narrate-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .narrate-field {
+      display: flex;
+      align-items: center;
+      gap: 0.3rem;
+      font-size: 0.82rem;
+      color: #c0c0d0;
+    }
+    .narrate-time {
+      font-size: 0.78rem;
+      color: #8ee0b0;
+      font-variant-numeric: tabular-nums;
+      min-width: 2.6rem;
+      text-align: center;
+    }
+    .narrate-seek { flex: 1; min-width: 6rem; accent-color: #259660; }
+    .narrate-select {
+      padding: 0.2rem 0.3rem;
+      background: #0f3460;
+      color: #e0e0e0;
+      border: 1px solid #1a5276;
+      border-radius: 4px;
+      font-size: 0.82rem;
+    }
+    .narrate-status {
+      font-size: 0.8rem;
+      color: #a8d8ea;
+      margin-left: auto;
+      min-width: 9rem;
+      text-align: right;
+    }
+  `;
+  document.head.appendChild(style);
+}

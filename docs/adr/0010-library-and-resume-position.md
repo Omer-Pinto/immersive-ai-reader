@@ -1,0 +1,8 @@
+# Library shelf + per-book resume position
+
+The app is now two views switched by which book is selected (`src/main.ts`): a **Library** (the shelf) and the **Reader** (the book). This replaces "open a local file each time" with a persistent, owned library — the reader-first product needs a home for the books you're progressing through, not a one-off file picker.
+
+- **Library** (`src/render/library.ts`): an Apple-Books-style grid of cards, each with a real cover thumbnail (PNG of page 0 rendered by the backend at `/api/books/{id}/cover`, cached on disk, with a deterministic gradient fallback), title + author/page-count, "Add Book" (multipart upload, deduped by content hash) and per-card delete. Picking a card opens the Reader; "← Library" returns.
+- **Reader** loads the stored PDF from `/api/books/{id}/file` (bytes → `reader.openBytes`), and **resumes where you left off**: on open it restores the saved page from `/api/books/{id}/position`, and as you read it saves the current page (debounced 500 ms) back. This is the project's page-as-cursor idea — the atomic unit is "the next chunk from where I am," and the saved position is that cursor. Narration is bound to the open book and reads from the current page onward.
+
+Persistence is the backend SQLite library (ADR-0008): `books`, `positions`, `sections` tables under `~/.immersive_reader/`. A local file opened directly via the reader's (now hidden) file input still works as a fallback but has no backend book, so it has no cover, no saved position, and no narration. Trade-off: opening a book is a network round-trip to the local backend rather than a direct file read; accepted for durable per-book state and covers.

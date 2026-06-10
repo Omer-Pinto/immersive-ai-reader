@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Immersive AI Reader Companion</title>
+    <style>
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font-family: system-ui, sans-serif;
+        background: #1a1a2e;
+        color: #e0e0e0;
+        height: 100vh;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+      /* App shell must itself be the flex column that fills the viewport,
+         otherwise #canvas-container's flex:1 has no flex parent to size against. */
+      #app {
+        flex: 1;
+        min-height: 0;
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+      }
+      /* View toggling (Library <-> Reader). !important beats #app's display:flex. */
+      [hidden] {
+        display: none !important;
+      }
+      #library-view {
+        flex: 1;
+        min-height: 0;
+      }
+      #btn-library {
+        padding: 0.4rem 0.8rem;
+        background: #0f3460;
+        color: #e0e0e0;
+        border: none;
+        border-radius: 4px;
+        cursor: pointer;
+        font-size: 0.85rem;
+        flex-shrink: 0;
+      }
+      #btn-library:hover {
+        background: #1a5276;
+      }
+      /* Main body: reader column + summary panel side-by-side */
+      #app-body {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: row;
+        overflow: hidden;
+      }
+      /* Reader column wraps header, nav, and canvas-container */
+      #reader-column {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+      }
+      header {
+        flex-shrink: 0;
+        width: 100%;
+        padding: 0.75rem 1.5rem;
+        background: #16213e;
+        display: flex;
+        align-items: center;
+        gap: 1rem;
+        /* Let the row wrap so the search bar can never be clipped off-screen
+           in a narrow reader column (TOC + AI panel both open). */
+        flex-wrap: wrap;
+      }
+      header h1 {
+        margin: 0;
+        font-size: 1rem;
+        font-weight: 600;
+        color: #a8d8ea;
+        /* Title yields space first — it shrinks and ellipsizes rather than
+           pushing the search controls out of view. */
+        flex: 0 1 auto;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      label[for="open-file"] {
+        cursor: pointer;
+        padding: 0.4rem 0.9rem;
+        background: #0f3460;
+        border-radius: 4px;
+        font-size: 0.85rem;
+        transition: background 0.15s;
+      }
+      label[for="open-file"]:hover {
+        background: #1a5276;
+      }
+      #open-file {
+        display: none;
+      }
+      nav {
+        flex-shrink: 0;
+        display: flex;
+        align-items: center;
+        gap: 0.75rem;
+        padding: 0.75rem 1.5rem;
+        background: #16213e;
+        width: 100%;
+        border-top: 1px solid #0f3460;
+      }
+      nav button {
+        padding: 0.4rem 1rem;
+        background: #0f3460;
+        color: #e0e0e0;
+        border: none;
+        border-radius: 4px;
+        cursor: pointer;
+        font-size: 0.9rem;
+      }
+      nav button:hover {
+        background: #1a5276;
+      }
+      #page-indicator {
+        font-size: 0.9rem;
+        color: #a8d8ea;
+        min-width: 120px;
+        text-align: center;
+      }
+      #page-input {
+        width: 60px;
+        padding: 0.3rem 0.4rem;
+        background: #0f3460;
+        color: #e0e0e0;
+        border: 1px solid #1a5276;
+        border-radius: 4px;
+        font-size: 0.9rem;
+        text-align: center;
+      }
+      /* Outer scroll host — fills remaining vertical space */
+      #canvas-container {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        overflow-x: hidden;
+        background: #1a1a2e;
+        position: relative;
+      }
+      /* Empty state — centered, shown only when no document is loaded */
+      #empty-state {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        height: 100%;
+        color: #888;
+        gap: 0.5rem;
+      }
+      /* Page scroll column — hidden until a document is loaded */
+      #page-scroll {
+        display: none;
+        flex-direction: column;
+        align-items: center;
+        padding: 1.5rem 1.5rem;
+        gap: 1.5rem;
+      }
+      #page-scroll.active {
+        display: flex;
+      }
+      /* Each page slot: placeholder box until the canvas is rendered */
+      .page-slot {
+        position: relative;
+        background: #111;
+        box-shadow: 0 4px 24px rgba(0, 0, 0, 0.5);
+        /* width/height set by JS once page dimensions are known */
+      }
+      .page-slot canvas {
+        display: block;
+        position: absolute;
+        top: 0;
+        left: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <!-- The Library (shelf). Shown first; hidden once a book is opened. -->
+    <div id="library-view"></div>
+    <!-- The Reader. Hidden until a book is opened from the Library. -->
+    <div id="app" hidden>
+      <div id="app-body">
+        <div id="reader-column">
+          <header>
+            <button id="btn-library" aria-label="Back to library">&#8592; Library</button>
+            <h1>Immersive AI Reader Companion</h1>
+            <!-- Kept for the renderer's programmatic open path; books open from
+                 the Library, so this input is hidden. -->
+            <input type="file" id="open-file" accept=".pdf" />
+          </header>
+          <nav>
+            <button id="btn-prev" aria-label="Previous page">&#8592; Prev</button>
+            <span id="page-indicator">No document open</span>
+            <button id="btn-next" aria-label="Next page">Next &#8594;</button>
+            <label for="page-input">Go to page:</label>
+            <input type="number" id="page-input" min="1" value="1" />
+          </nav>
+          <div id="canvas-container">
+            <div id="empty-state">
+              <p>Open a PDF document to start reading.</p>
+            </div>
+            <div id="page-scroll"></div>
+          </div>
+        </div>
+        <!-- Summary panel injected here by summary-panel.ts -->
+      </div>
+    </div>
+    <script type="module" src="/main.ts"></script>
+  </body>
+</html>

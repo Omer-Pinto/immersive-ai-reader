@@ -1,0 +1,19 @@
+node_modules
+dist
+.env
+.env.*
+!.env.example
+test-results
+playwright-report
+.playwright-mcp
+
+# Backend (Python) + TTS model assets
+backend/.venv/
+__pycache__/
+.pytest_cache/
+*.onnx
+*.bin
+*.db
+*.sqlite
+*.sqlite3
+*.wav

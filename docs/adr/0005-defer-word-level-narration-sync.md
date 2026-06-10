@@ -1,0 +1,3 @@
+# Defer word-level narration sync (the "yellow marker")
+
+v1 narration plays audio from the reader's current position with at most coarse (page/paragraph-block) highlighting — no per-word "yellow marker" karaoke sync. Word-level sync requires character-level timestamps, which only pricier TTS providers expose (or a forced-alignment step), coupling the whole product to one expensive provider. Dropping it for v1 removes the hardest sync engineering and frees the narration backend. v1 uses **local-first TTS** (browser Web Speech API to start, local neural models like Kokoro/Piper if voice quality demands) — no paid cloud TTS unless local proves inadequate. The synced marker returns in a later version if it proves worth it.
