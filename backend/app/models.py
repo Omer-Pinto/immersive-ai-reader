@@ -66,3 +66,26 @@ class NarrationPlanResponse(BaseModel):
 
     page: int
     chunk_count: int
+
+
+# ---------------------------------------------------------------------------
+# AI companion (summarise / ask) — key stays server-side (ADR-0011)
+# ---------------------------------------------------------------------------
+
+
+class AiActionRequest(BaseModel):
+    mode: str = Field(..., pattern="^(summarize|ask)$")
+    instruction: str
+    window_text: str = ""
+    source: str = Field("book", pattern="^(book|web|both)$")
+    model: str
+
+
+class AiActionResponse(BaseModel):
+    text: str
+
+
+class AiStatusResponse(BaseModel):
+    """Whether an OpenAI key is configured on the server (for UI status)."""
+
+    has_key: bool

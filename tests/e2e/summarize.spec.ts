@@ -1,9 +1,9 @@
 /**
  * E2E tests — Playwright tests for the unified AI panel.
  *
- * Network calls to api.openai.com are stubbed with page.route so no real
- * API key or credits are required. The dev server gets a dummy
- * VITE_OPENAI_API_KEY via playwright config so the panel reports a key.
+ * The OpenAI key lives on the SERVER (ADR-0011); the browser talks only to the
+ * backend proxy. We stub /api/ai and /api/ai/status with page.route so no real
+ * backend, key, or credits are required.
  *
  * Model (single box):
  *   - One textarea. Empty → summarise the current window; text → ask.
@@ -22,14 +22,18 @@ const fixturePath = resolve(__dirname, "../fixtures/three-pages.pdf");
 
 const MOCK_RESULT = "This is a mocked AI response from the panel.";
 
-async function stubOpenAiApi(page: import("@playwright/test").Page): Promise<void> {
-  await page.route("https://api.openai.com/**", (route) => {
-    void route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({ output_text: MOCK_RESULT }),
-    });
-  });
+/**
+ * Stub the backend AI proxy: /api/ai/status (key configured) and POST /api/ai
+ * (canned answer). The OpenAI key lives on the SERVER (ADR-0011), so the browser
+ * only ever talks to /api/* — there is no api.openai.com call to intercept.
+ */
+async function stubAi(page: import("@playwright/test").Page): Promise<void> {
+  await page.route("**/api/ai/status", (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ has_key: true }) })
+  );
+  await page.route("**/api/ai", (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ text: MOCK_RESULT }) })
+  );
 }
 
 async function openFixturePdf(page: import("@playwright/test").Page): Promise<void> {
@@ -66,6 +70,12 @@ async function usePageWindow(
 // Panel presence
 // ------------------------------------------------------------------
 
+// Every test needs the AI proxy stubbed (the panel checks /api/ai/status on
+// load, and there is no backend running under Playwright).
+test.beforeEach(async ({ page }) => {
+  await stubAi(page);
+});
+
 test.describe("AI panel — presence", () => {
   test("AI panel + Run button are visible after load", async ({ page }) => {
     await showReader(page);
@@ -88,12 +98,12 @@ test.describe("AI panel — presence", () => {
     await expect(page.locator("#ai-mode-ask")).toHaveCount(0);
   });
 
-  test("key status shows 'OpenAI key loaded from .env' when env key is set", async ({
+  test("key status shows the server has a key when configured", async ({
     page,
   }) => {
     await page.goto("/");
     await expect(page.locator("#ai-key-status")).toHaveText(
-      "OpenAI key loaded from .env"
+      "OpenAI key loaded on the server"
     );
   });
 });
@@ -140,12 +150,12 @@ test.describe("AI panel — source & model", () => {
     await expect(page.locator("#ai-source-both")).toBeDisabled();
   });
 
-  test("model is a <select> defaulting to gpt-5.5 and persists across reload", async ({
+  test("model is a <select> defaulting to gpt-5.4-nano and persists across reload", async ({
     page,
   }) => {
     const tag = await page.locator("#ai-model").evaluate((el) => el.tagName.toLowerCase());
     expect(tag).toBe("select");
-    await expect(page.locator("#ai-model")).toHaveValue("gpt-5.5");
+    await expect(page.locator("#ai-model")).toHaveValue("gpt-5.4-nano");
     await page.locator("#ai-model").selectOption("gpt-5.4-mini");
     await page.reload();
     await expect(page.locator("#ai-model")).toHaveValue("gpt-5.4-mini");
@@ -158,7 +168,6 @@ test.describe("AI panel — source & model", () => {
 
 test.describe("AI panel — Summarise + Book (mocked)", () => {
   test.beforeEach(async ({ page }) => {
-    await stubOpenAiApi(page);
     await openFixturePdf(page);
   });
 
@@ -190,7 +199,6 @@ test.describe("AI panel — Summarise + Book (mocked)", () => {
 
 test.describe("AI panel — Ask + Book (mocked)", () => {
   test.beforeEach(async ({ page }) => {
-    await stubOpenAiApi(page);
     await openFixturePdf(page);
   });
 
@@ -207,19 +215,20 @@ test.describe("AI panel — Ask + Book (mocked)", () => {
 // ------------------------------------------------------------------
 
 test.describe("AI panel — source behaviour", () => {
-  // NOTE: Web/Both are disabled in the UI pending re-spec (issue 11), so the
-  // web_search request wiring is covered at the unit level (tests/unit/llm.test.ts),
-  // not here.
+  // The key + web_search wiring now lives in the backend (tests/test_ai.py).
+  // Here we assert the FRONTEND posts the right body to /api/ai and never to
+  // OpenAI directly (the browser has no key — ADR-0011).
 
-  test("Book source does NOT include web_search in the request tools", async ({ page }) => {
+  test("posts Book source (no web) to the /api/ai proxy, never to OpenAI", async ({ page }) => {
     let capturedBody: Record<string, unknown> | null = null;
-    await page.route("https://api.openai.com/**", async (route) => {
+    let openAiCalled = false;
+    await page.route("https://api.openai.com/**", (route) => {
+      openAiCalled = true;
+      return route.abort();
+    });
+    await page.route("**/api/ai", async (route) => {
       capturedBody = JSON.parse(route.request().postData() ?? "{}") as Record<string, unknown>;
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({ output_text: MOCK_RESULT }),
-      });
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ text: MOCK_RESULT }) });
     });
 
     await openFixturePdf(page);
@@ -227,20 +236,16 @@ test.describe("AI panel — source behaviour", () => {
     await page.locator("#ai-run-btn").click();
     await expect(page.locator("#ai-result")).toHaveText(MOCK_RESULT, { timeout: 10_000 });
 
-    const tools = capturedBody!["tools"] as Array<{ type: string }> | undefined;
-    expect(tools?.some((t) => t.type === "web_search") ?? false).toBe(false);
+    expect(capturedBody!["source"]).toBe("book");
+    expect(openAiCalled).toBe(false);
   });
 
-  test("selected model is sent in the request body", async ({ page }) => {
+  test("selected model is sent in the /api/ai request body", async ({ page }) => {
     let capturedModel: string | undefined;
-    await page.route("https://api.openai.com/**", async (route) => {
+    await page.route("**/api/ai", async (route) => {
       const body = JSON.parse(route.request().postData() ?? "{}") as { model?: string };
       capturedModel = body.model;
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({ output_text: MOCK_RESULT }),
-      });
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ text: MOCK_RESULT }) });
     });
 
     await openFixturePdf(page);
@@ -258,7 +263,6 @@ test.describe("AI panel — source behaviour", () => {
 
 test.describe("AI panel — reading still works while panel is open", () => {
   test.beforeEach(async ({ page }) => {
-    await stubOpenAiApi(page);
     await openFixturePdf(page);
   });
 

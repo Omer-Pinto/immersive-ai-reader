@@ -5,11 +5,12 @@ from __future__ import annotations
 import hashlib
 import io
 import logging
+import os
 import shutil
 import sqlite3
 import threading
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 import pymupdf
 
@@ -17,9 +18,18 @@ logger = logging.getLogger(__name__)
 from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.responses import Response, StreamingResponse
 
+from .ai import (
+    OPENAI_RESPONSES_API_URL,
+    build_input,
+    build_request_body,
+    parse_output_text,
+)
 from .database import init_db
 from .extraction import extract_narration_text, extract_page_raw_text
 from .models import (
+    AiActionRequest,
+    AiActionResponse,
+    AiStatusResponse,
     BookResponse,
     ImportBookRequest,
     NarrationPlanResponse,
@@ -85,11 +95,42 @@ def create_app(
     books_dir: str | None = None,
     cover_cache_dir: str | None = None,
     warm: bool = False,
+    openai_api_key: str | None = None,
+    ai_post: Callable[[dict[str, Any], str], tuple[int, dict[str, Any]]] | None = None,
 ) -> FastAPI:
     if get_db is None:
         get_db = _make_default_db_factory()  # pragma: no cover
 
     _get_db = get_db  # local binding captured by closures below
+
+    # AI key: read from the OPENAI_API_KEY env var at request time (so it can be
+    # sourced into the server process), unless a fixed key is injected (tests).
+    # The key NEVER reaches the browser — that is the whole point of this proxy.
+    def _openai_key() -> str:
+        if openai_api_key is not None:
+            return openai_api_key.strip()
+        return os.environ.get("OPENAI_API_KEY", "").strip()
+
+    # The actual OpenAI HTTP call, injectable for tests. Returns (status, json).
+    def _default_ai_post(body: dict[str, Any], api_key: str) -> tuple[int, dict[str, Any]]:  # pragma: no cover
+        import httpx
+
+        resp = httpx.post(
+            OPENAI_RESPONSES_API_URL,
+            headers={
+                "content-type": "application/json",
+                "authorization": f"Bearer {api_key}",
+            },
+            json=body,
+            timeout=120.0,
+        )
+        try:
+            data = resp.json()
+        except Exception:
+            data = {}
+        return resp.status_code, data
+
+    _ai_post = ai_post if ai_post is not None else _default_ai_post
 
     # Resolved books storage directory
     _books_dir = Path(books_dir if books_dir is not None else DEFAULT_BOOKS_DIR)
@@ -729,5 +770,42 @@ def create_app(
             doc.close()
 
         return hits
+
+    # ------------------------------------------------------------------
+    # AI companion (summarise / ask) — key stays server-side (ADR-0011)
+    # ------------------------------------------------------------------
+
+    @app.get("/ai/status", response_model=AiStatusResponse)
+    def ai_status():
+        return AiStatusResponse(has_key=bool(_openai_key()))
+
+    @app.post("/ai", response_model=AiActionResponse)
+    def ai_action(body: AiActionRequest):
+        api_key = _openai_key()
+        if not api_key:
+            raise HTTPException(
+                status_code=503,
+                detail="No OpenAI API key configured on the server. Set OPENAI_API_KEY and restart.",
+            )
+
+        # Web-only with nothing to ask is a client error.
+        if body.source == "web" and not body.instruction.strip():
+            raise HTTPException(status_code=422, detail="Web source needs a question.")
+
+        input_text = build_input(body.mode, body.instruction, body.window_text, body.source)  # type: ignore[arg-type]
+        request_body = build_request_body(body.model, input_text, body.source)  # type: ignore[arg-type]
+
+        status, data = _ai_post(request_body, api_key)
+        if status >= 400:
+            detail = "OpenAI API error"
+            err = data.get("error") if isinstance(data, dict) else None
+            if isinstance(err, dict) and err.get("message"):
+                detail = err["message"]
+            raise HTTPException(status_code=status, detail=detail)
+
+        text = parse_output_text(data)
+        if text is None:
+            raise HTTPException(status_code=502, detail="OpenAI returned no parseable text.")
+        return AiActionResponse(text=text)
 
     return app

@@ -1,16 +1,14 @@
 /**
- * LLM adapter — thin wrapper around the OpenAI Responses API.
+ * LLM adapter — thin client for the backend AI proxy.
+ *
+ * The OpenAI key NEVER lives in the browser. The frontend posts to the local
+ * backend (`/api/ai`), which holds OPENAI_API_KEY server-side and talks to
+ * OpenAI (see backend/app/ai.py). This replaces the earlier browser-direct
+ * call that inlined the key into the bundle (ADR-0006 → ADR-0011).
  *
  * Single entry-point: runAiAction({ mode, instruction, windowText, source,
- *   model, apiKey, fetchImpl }) => Promise<string>.
- *
- * Design decisions:
- *   - Per ADR-0006: BYO OpenAI key, cloud model, direct browser call allowed.
- *   - Per ADR-0003: zero LLM calls until reader triggers an action.
- *   - Endpoint: POST https://api.openai.com/v1/responses (Responses API).
- *   - Web/Both sources include { type: "web_search" } in tools[].
- *   - Book/Both sources include the position-local window text in input.
- *   - Response parsing: prefer output_text; else walk output[].
+ *   model, fetchImpl }) => Promise<string>.
+ *   - Per ADR-0003: zero AI calls until the reader triggers an action.
  *   - DOM-free and unit-testable by injecting fetchImpl.
  */
 
@@ -18,8 +16,9 @@
 // Constants
 // ------------------------------------------------------------------
 
-export const OPENAI_RESPONSES_API_URL = "https://api.openai.com/v1/responses";
-export const DEFAULT_MODEL = "gpt-5.5";
+export const AI_ENDPOINT = "/api/ai";
+export const AI_STATUS_ENDPOINT = "/api/ai/status";
+export const DEFAULT_MODEL = "gpt-5.4-nano";
 
 // ------------------------------------------------------------------
 // Public types
@@ -31,90 +30,44 @@ export type AiSource = "book" | "web" | "both";
 /** Mode of the AI action. */
 export type AiMode = "summarize" | "ask";
 
-/**
- * Parameters for runAiAction — the single public entry-point.
- *
- * All fields are explicit (no hidden globals) so the function is
- * deterministic and unit-testable in Node via fetchImpl injection.
- */
 export interface AiActionParams {
   /** Summarize or Ask mode. */
   mode: AiMode;
-  /**
-   * Human-readable instruction / question that goes into the prompt.
-   * For Summarize, this is the summarize directive.
-   * For Ask, this is the user's free-text question.
-   */
+  /** Summarise directive (summarize) or the user's question (ask). */
   instruction: string;
-  /**
-   * Extracted position-local window text from the Document.
-   * Required for source='book' | 'both'. Ignored for source='web'.
-   */
+  /** Extracted position-local window text. Required for book/both; ignored for web. */
   windowText: string;
   /** Grounding source: book, web, or both. */
   source: AiSource;
-  /** Model identifier (e.g. "gpt-5.5"). */
+  /** Model identifier (e.g. "gpt-5.4-nano"). */
   model: string;
-  /** The reader's OpenAI API key. */
-  apiKey: string;
-  /**
-   * Override the fetch implementation. Defaults to globalThis.fetch.
-   * Injected by unit tests to mock network calls.
-   */
+  /** Override fetch (defaults to globalThis.fetch); injected by unit tests. */
   fetchImpl?: typeof fetch;
 }
 
-/** Thrown when no API key is available. */
+/** Thrown when the server has no OpenAI key configured (HTTP 503). */
 export class MissingApiKeyError extends Error {
   constructor() {
     super(
-      "No OpenAI API key set. Add VITE_OPENAI_API_KEY to your .env file and restart the dev server."
+      "No OpenAI API key configured on the server. Set OPENAI_API_KEY and restart the backend."
     );
     this.name = "MissingApiKeyError";
   }
 }
 
-/** Thrown when the OpenAI API returns a non-2xx status. */
+/** Thrown when the backend/OpenAI returns a non-2xx status. */
 export class LlmApiError extends Error {
   constructor(
     public readonly status: number,
     message: string
   ) {
-    super(`OpenAI API error ${status}: ${message}`);
+    super(`AI request failed (${status}): ${message}`);
     this.name = "LlmApiError";
   }
 }
 
-// ------------------------------------------------------------------
-// Responses API request / response shapes (minimal)
-// ------------------------------------------------------------------
-
-interface WebSearchTool {
-  type: "web_search";
-}
-
-interface ResponsesApiRequest {
-  model: string;
-  input: string;
-  tools?: WebSearchTool[];
-}
-
-/**
- * OpenAI Responses API response shape.
- * The convenience field output_text is present on most text completions.
- * When absent, walk output[] to find the message content.
- */
-interface ResponsesApiResponse {
-  /** Convenience field — present when the response has a single text output. */
-  output_text?: string;
-  /** Structured output array — fallback when output_text is absent. */
-  output?: Array<{
-    type: string;
-    content?: Array<{
-      type: string;
-      text?: string;
-    }>;
-  }>;
+interface AiResponseBody {
+  text?: string;
 }
 
 // ------------------------------------------------------------------
@@ -122,94 +75,65 @@ interface ResponsesApiResponse {
 // ------------------------------------------------------------------
 
 /**
- * Execute an AI action (summarize or ask) using the OpenAI Responses API.
+ * Execute an AI action (summarize or ask) via the backend AI proxy.
  *
- * - source='book': sends windowText + instruction, no tools.
- * - source='web':  sends instruction only (no book text), includes web_search tool.
- * - source='both': sends windowText + instruction, includes web_search tool.
- *
- * @throws MissingApiKeyError if apiKey is empty/blank.
- * @throws LlmApiError on a non-2xx API response.
+ * @throws MissingApiKeyError when the server has no key (503).
+ * @throws LlmApiError on any other non-2xx response.
  */
 export async function runAiAction(params: AiActionParams): Promise<string> {
-  const { mode, instruction, windowText, source, model, apiKey } = params;
+  const { mode, instruction, windowText, source, model } = params;
   const fetchImpl = params.fetchImpl ?? globalThis.fetch;
 
-  if (!apiKey || apiKey.trim() === "") {
-    throw new MissingApiKeyError();
-  }
-
-  // Build the input string based on mode and source.
-  const input = buildInput({ mode, instruction, windowText, source });
-
-  // Include web_search tool for web / both sources.
-  const tools: WebSearchTool[] | undefined =
-    source === "web" || source === "both"
-      ? [{ type: "web_search" }]
-      : undefined;
-
-  const requestBody: ResponsesApiRequest = {
-    model,
-    input,
-    ...(tools !== undefined ? { tools } : {}),
-  };
-
-  const response = await fetchImpl(OPENAI_RESPONSES_API_URL, {
+  const response = await fetchImpl(AI_ENDPOINT, {
     method: "POST",
-    headers: {
-      "content-type": "application/json",
-      authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify(requestBody),
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      mode,
+      instruction,
+      window_text: windowText,
+      source,
+      model,
+    }),
   });
 
   if (!response.ok) {
-    let errorMessage = response.statusText;
+    if (response.status === 503) throw new MissingApiKeyError();
+    let message = response.statusText;
     try {
-      const errBody = (await response.json()) as { error?: { message?: string } };
-      if (errBody.error?.message) errorMessage = errBody.error.message;
+      const errBody = (await response.json()) as { detail?: string };
+      if (errBody.detail) message = errBody.detail;
     } catch {
       // ignore JSON parse failure — use statusText
     }
-    throw new LlmApiError(response.status, errorMessage);
+    throw new LlmApiError(response.status, message);
   }
 
-  const data = (await response.json()) as ResponsesApiResponse;
-
-  // Prefer the convenience output_text field.
-  if (data.output_text) {
-    return data.output_text;
+  const data = (await response.json()) as AiResponseBody;
+  if (typeof data.text === "string" && data.text.length > 0) {
+    return data.text;
   }
-
-  // Fallback: walk output[] for the first message's text content.
-  if (data.output) {
-    for (const item of data.output) {
-      if (item.type === "message" && item.content) {
-        for (const part of item.content) {
-          if (part.type === "output_text" && part.text) {
-            return part.text;
-          }
-        }
-      }
-    }
-  }
-
-  throw new Error("OpenAI Responses API returned no parseable text content.");
+  throw new Error("AI proxy returned no text content.");
 }
 
 // ------------------------------------------------------------------
-// Key / model management
+// Key status + model management
 // ------------------------------------------------------------------
 
 const LS_MODEL = "openai_model";
 
 /**
- * Read the OpenAI API key from the Vite-inlined environment variable.
- * The key must be set in `.env` as VITE_OPENAI_API_KEY before starting
- * the dev server (or at build time for production bundles).
+ * Ask the backend whether an OpenAI key is configured (for the panel's status
+ * line). The key value itself is never sent to the browser — only this boolean.
  */
-export function loadApiKey(): string {
-  return (import.meta.env["VITE_OPENAI_API_KEY"] ?? "").trim();
+export async function loadKeyStatus(fetchImpl: typeof fetch = globalThis.fetch): Promise<boolean> {
+  try {
+    const res = await fetchImpl(AI_STATUS_ENDPOINT);
+    if (!res.ok) return false;
+    const body = (await res.json()) as { has_key?: boolean };
+    return body.has_key === true;
+  } catch {
+    return false;
+  }
 }
 
 /** Persist the chosen model name to localStorage. */
@@ -220,53 +144,4 @@ export function saveModel(model: string): void {
 /** Retrieve the stored model name, or DEFAULT_MODEL if not set. */
 export function loadModel(): string {
   return localStorage.getItem(LS_MODEL) ?? DEFAULT_MODEL;
-}
-
-// ------------------------------------------------------------------
-// Internal helpers
-// ------------------------------------------------------------------
-
-/**
- * Citation instruction snippets injected into prompts.
- *
- * We deliberately do NOT ask the model to quote the first/last words of the
- * book passage. That "begin … end text" span was unreliable (e.g. it returned
- * a running chapter title as the "ending text") and cluttered the answer. The
- * reader now sees which pages/selection were used via the on-page colour marks
- * (orange page band / teal selection), so the citation lives in the UI, not the
- * prose.
- *
- * WEB (or BOTH) sources: the model still notes the web source(s) it consulted,
- * since those can't be shown as on-page marks.
- */
-const CITE_WEB_INSTRUCTION =
-  `Also note the web source(s) you used (URLs or titles from search results) ` +
-  `at the end of your response.`;
-
-const CITE_WEB_ONLY_INSTRUCTION =
-  `Begin your response by noting the web source(s) you used ` +
-  `(URLs or titles from search results). Then give your answer.`;
-
-function buildInput(opts: {
-  mode: AiMode;
-  instruction: string;
-  windowText: string;
-  source: AiSource;
-}): string {
-  const { mode, instruction, windowText, source } = opts;
-
-  const includeBookText = source === "book" || source === "both";
-  const includeWebCitation = source === "web" || source === "both";
-
-  const bodyLabel = mode === "summarize" ? "PASSAGE" : "CONTEXT FROM THE BOOK";
-
-  if (includeBookText) {
-    // Book or Both: include the passage. Add a web-source citation line only
-    // when web search is also in play.
-    const citationBlock = includeWebCitation ? `${CITE_WEB_INSTRUCTION}\n\n` : "";
-    return `${instruction}\n\n${citationBlock}${bodyLabel}:\n${windowText}`;
-  }
-
-  // Web-only: instruct web-source citation, let web_search supply context.
-  return `${instruction}\n\n${CITE_WEB_ONLY_INSTRUCTION}`;
 }

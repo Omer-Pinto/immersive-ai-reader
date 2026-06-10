@@ -25,7 +25,7 @@ import type { PageSelection } from "./renderer.js";
 import { extractPageWindow } from "../core/text-extraction.js";
 import {
   runAiAction,
-  loadApiKey,
+  loadKeyStatus,
   saveModel,
   loadModel,
   DEFAULT_MODEL,
@@ -129,16 +129,29 @@ export function initSummaryPanel(opts: AiPanelOptions): void {
   // ------------------------------------------------------------------
   // Key status
   // ------------------------------------------------------------------
-  const envKey = loadApiKey();
-  keyStatus.textContent = envKey
-    ? "OpenAI key loaded from .env"
-    : "No OpenAI key — set VITE_OPENAI_API_KEY in .env and restart the dev server";
-  keyStatus.dataset["hasKey"] = envKey ? "true" : "false";
+  // The key lives on the server now; ask the backend whether it's configured.
+  let hasKey = false;
+  keyStatus.textContent = "Checking OpenAI key…";
+  keyStatus.dataset["hasKey"] = "false";
+  void loadKeyStatus().then((ok) => {
+    hasKey = ok;
+    keyStatus.textContent = ok
+      ? "OpenAI key loaded on the server"
+      : "No OpenAI key — set OPENAI_API_KEY on the server and restart";
+    keyStatus.dataset["hasKey"] = ok ? "true" : "false";
+  });
 
   // ------------------------------------------------------------------
   // Model: load persisted value
   // ------------------------------------------------------------------
   modelSelect.value = loadModel();
+  // If a previously-saved model is no longer offered (e.g. the removed
+  // gpt-5.5-pro), the select ends up with an empty value — fall back to the
+  // default so we never POST an empty/invalid model.
+  if (!modelSelect.value) {
+    modelSelect.value = DEFAULT_MODEL;
+    saveModel(DEFAULT_MODEL);
+  }
   modelSelect.addEventListener("change", () => saveModel(modelSelect.value));
 
   // ------------------------------------------------------------------
@@ -197,10 +210,9 @@ export function initSummaryPanel(opts: AiPanelOptions): void {
     else if (sourceBoth.checked) source = "both";
 
     const model = modelSelect.value || DEFAULT_MODEL;
-    const apiKey = loadApiKey();
-    if (!apiKey) {
+    if (!hasKey) {
       showStatus(
-        "No OpenAI key — set VITE_OPENAI_API_KEY in .env and restart the dev server.",
+        "No OpenAI key — set OPENAI_API_KEY on the server and restart.",
         "error"
       );
       return;
@@ -273,13 +285,13 @@ export function initSummaryPanel(opts: AiPanelOptions): void {
     }
 
     try {
-      const result = await runAiAction({ mode, instruction, windowText, source, model, apiKey });
+      const result = await runAiAction({ mode, instruction, windowText, source, model });
       resultArea.textContent = result;
       showStatus("Done.", "success");
     } catch (err) {
       if (err instanceof MissingApiKeyError) {
         showStatus(
-          "No OpenAI key — set VITE_OPENAI_API_KEY in .env and restart the dev server.",
+          "No OpenAI key — set OPENAI_API_KEY on the server and restart.",
           "error"
         );
       } else if (err instanceof LlmApiError) {
@@ -307,11 +319,12 @@ export function initSummaryPanel(opts: AiPanelOptions): void {
 // ------------------------------------------------------------------
 
 function buildPanelHTML(): string {
+  // Prices are $/1M tokens (input/output), so the choice isn't a guessing game.
+  // Expensive frontier models (gpt-5.5 / gpt-5.5-pro) were removed on purpose.
   const models = [
-    { value: "gpt-5.5", label: "gpt-5.5 (default)" },
-    { value: "gpt-5.5-pro", label: "gpt-5.5-pro" },
-    { value: "gpt-5.4-mini", label: "gpt-5.4-mini" },
-    { value: "gpt-5.4-nano", label: "gpt-5.4-nano" },
+    { value: "gpt-5.4-nano", label: "gpt-5.4-nano · $0.20/$1.25 (default)" },
+    { value: "gpt-4o-mini", label: "gpt-4o-mini · cheapest $0.15/$0.60" },
+    { value: "gpt-5.4-mini", label: "gpt-5.4-mini · $0.75/$4.50" },
   ];
 
   const modelOptions = models
