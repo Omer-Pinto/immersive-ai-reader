@@ -112,6 +112,10 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
   let pendingSeekOffset: number | null = null;
   // Incremented on every page load / stop; stale async probe callbacks bail.
   let loadToken = 0;
+  // Scrubbing: while the user drags the seek bar, timeupdate must not yank the
+  // thumb back; the real seek is committed on pointer release.
+  let scrubbing = false;
+  let scrubValue = 0;
 
   // ------------------------------------------------------------------
   // UI sync
@@ -154,7 +158,7 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
 
   function setElapsed(t: number): void {
     elapsedEl.textContent = formatTime(t);
-    if (!seek.matches(":active")) seek.value = String(t);
+    seek.value = String(t);
   }
 
   // ------------------------------------------------------------------
@@ -176,8 +180,7 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     currentChunk = i;
     autoPlay = auto;
     audio.src = url;
-    audio.playbackRate = playbackRate;
-    audio.load();
+    audio.load(); // resets playbackRate to 1; re-applied in the canplay handler
   }
 
   /**
@@ -297,6 +300,8 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
       chunks[i] = { url: chunks[i]?.url ?? audio.src, duration: audio.duration, ready: true };
       recomputeDuration();
     }
+    // load() (called by playChunk) reset playbackRate to 1; restore the user's choice.
+    audio.playbackRate = playbackRate;
     if (pendingSeekOffset != null) {
       audio.currentTime = Math.min(
         pendingSeekOffset,
@@ -313,6 +318,7 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
   });
 
   audio.addEventListener("timeupdate", () => {
+    if (scrubbing) return; // don't fight the drag
     setElapsed(cumulativeBefore(currentChunk) + audio.currentTime);
   });
 
@@ -386,9 +392,9 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     audio.playbackRate = playbackRate;
   });
 
-  seek.addEventListener("change", () => {
+  function seekTo(target: number): void {
+    // target = page-level seconds
     if (status === "idle") return;
-    const target = parseFloat(seek.value); // page-level seconds
     let acc = 0;
     let c = 0;
     for (c = 0; c < chunkCount; c++) {
@@ -397,14 +403,45 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
       acc += d;
     }
     const offset = Math.max(0, target - acc);
+    // Resume if we were playing OR parked "generating" at a cache boundary —
+    // otherwise scrubbing out of the parked state leaves the bar frozen.
+    const wantPlay = status === "playing" || status === "generating";
     if (c === currentChunk) {
       audio.currentTime = offset;
+      if (wantPlay && audio.paused) audio.play().then(() => setStatus("playing")).catch(() => {});
     } else if (chunks[c]?.ready) {
       pendingSeekOffset = offset;
-      playChunk(c, status === "playing");
+      playChunk(c, wantPlay);
+    } else {
+      return; // chunk not synthesized yet — ignore (genuine race only)
     }
     setElapsed(target);
+  }
+
+  // `input` fires continuously during a drag; while dragging we only move the
+  // thumb and commit the real seek on pointer-up. A change with no active drag
+  // (keyboard arrows / programmatic) seeks immediately.
+  seek.addEventListener("input", () => {
+    const v = parseFloat(seek.value);
+    if (scrubbing) {
+      scrubValue = v;
+      setElapsed(v);
+    } else {
+      seekTo(v);
+    }
   });
+  seek.addEventListener("pointerdown", () => {
+    if (status === "idle") return;
+    scrubbing = true;
+    scrubValue = parseFloat(seek.value);
+  });
+  function endScrub(): void {
+    if (!scrubbing) return;
+    scrubbing = false;
+    seekTo(scrubValue);
+  }
+  seek.addEventListener("pointerup", endScrub);
+  seek.addEventListener("pointercancel", endScrub);
 
   updateControls();
 
