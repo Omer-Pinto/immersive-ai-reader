@@ -9,6 +9,7 @@
  * Library.tsx to vanilla TS. (ADR-0010)
  */
 import { listBooks, uploadBook, deleteBook, coverUrl, type Book } from "../core/api.js";
+import { applyTheme, THEMES, loadPersistedTheme } from "./theme.js";
 
 export interface LibraryOptions {
   container: HTMLElement;
@@ -45,6 +46,7 @@ export function initLibrary(opts: LibraryOptions): LibraryController {
     <div class="library-root">
       <div class="library-header">
         <h1 class="library-title">📚 Library</h1>
+        <div id="library-theme-picker" class="library-theme-picker" role="group" aria-label="Theme"></div>
         <input type="file" id="library-file" accept="application/pdf" class="library-file-input" aria-hidden="true" tabindex="-1" />
         <button id="library-add" class="library-add-btn"><span aria-hidden="true">+</span> Add Book</button>
       </div>
@@ -52,6 +54,10 @@ export function initLibrary(opts: LibraryOptions): LibraryController {
       <main id="library-main" class="library-main"></main>
     </div>
   `;
+
+  // Inject library appearance (theme swatches) into the header slot.
+  const themePicker = container.querySelector<HTMLElement>("#library-theme-picker")!;
+  if (themePicker) initLibraryThemePicker(themePicker);
 
   const fileInput = container.querySelector<HTMLInputElement>("#library-file")!;
   const addBtn = container.querySelector<HTMLButtonElement>("#library-add")!;
@@ -152,6 +158,92 @@ export function initLibrary(opts: LibraryOptions): LibraryController {
 
   void refresh();
   return { refresh };
+}
+
+// ------------------------------------------------------------------
+// Library theme picker (Issue #37): swatch chips in the library header.
+// ------------------------------------------------------------------
+
+function initLibraryThemePicker(container: HTMLElement): void {
+  injectLibraryThemeStyles();
+
+  const currentTheme = loadPersistedTheme();
+
+  // Build one chip per theme
+  const chips = Object.entries(THEMES).map(([id, scheme]) => {
+    const bg = scheme.vars["--bg"] ?? "#888";
+    const accent = scheme.vars["--accent"] ?? "#fff";
+    const isActive = id === currentTheme;
+    return `<button
+      class="lib-theme-chip${isActive ? " lib-theme-chip--active" : ""}"
+      data-theme-id="${id}"
+      aria-pressed="${isActive}"
+      aria-label="Theme: ${scheme.label}"
+      title="${scheme.label}"
+      style="background:${bg};border-color:${isActive ? accent : "transparent"};"
+    ></button>`;
+  }).join("");
+
+  container.innerHTML = chips;
+
+  container.addEventListener("click", (e) => {
+    const chip = (e.target as HTMLElement).closest<HTMLButtonElement>(".lib-theme-chip");
+    if (!chip?.dataset["themeId"]) return;
+    const id = chip.dataset["themeId"];
+    applyTheme(id);
+    // Update active state on all chips in this picker
+    for (const c of container.querySelectorAll<HTMLButtonElement>(".lib-theme-chip")) {
+      const chipId = c.dataset["themeId"];
+      const active = chipId === id;
+      c.classList.toggle("lib-theme-chip--active", active);
+      c.setAttribute("aria-pressed", String(active));
+      // Update border to accent of the now-selected theme (or clear it)
+      if (active) {
+        const accent = THEMES[id]?.vars["--accent"] ?? "var(--accent)";
+        c.style.borderColor = accent;
+      } else {
+        c.style.borderColor = "transparent";
+      }
+    }
+  });
+}
+
+function injectLibraryThemeStyles(): void {
+  if (document.getElementById("library-theme-styles")) return;
+  const style = document.createElement("style");
+  style.id = "library-theme-styles";
+  style.textContent = `
+    .library-theme-picker {
+      display: flex;
+      align-items: center;
+      gap: 0.3rem;
+      flex-wrap: wrap;
+      margin-right: 0.25rem;
+    }
+    .lib-theme-chip {
+      width: 1.25rem;
+      height: 1.25rem;
+      border-radius: 4px;
+      border: 2px solid transparent;
+      cursor: pointer;
+      padding: 0;
+      transition: border-color 0.15s, transform 0.1s, box-shadow 0.15s;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.4);
+      outline: none;
+    }
+    .lib-theme-chip:hover {
+      transform: scale(1.18);
+      box-shadow: 0 2px 6px rgba(0,0,0,0.55);
+    }
+    .lib-theme-chip--active {
+      box-shadow: 0 0 0 2px var(--accent), 0 1px 3px rgba(0,0,0,0.4);
+    }
+    .lib-theme-chip:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+  `;
+  document.head.appendChild(style);
 }
 
 function escapeHtml(s: string): string {
