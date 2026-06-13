@@ -132,39 +132,12 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
   let waitingForChunk: number | null = null;
   let autoPlay = true;
   let pendingSeekOffset: number | null = null;
-  // When seeking to a chunk that isn't probed yet, store the target chunk index
-  // so probeChunk can trigger the seek when it becomes ready.
-  let pendingSeekChunk: number | null = null;
   // Incremented on every page load / stop; stale async probe callbacks bail.
   let loadToken = 0;
-  // Incremented every time a cross-chunk seek authoritatively takes over
-  // playback (i.e., seekTo switches away from the current chunk — either to a
-  // ready chunk or by parking for an unready one).  The 'ended' handler checks
-  // this against currentChunkSeekToken: if they differ, the ended event is
-  // stale (the seek already owns the next chunk) and must not call
-  // playChunk(next), which would replay the skipped chunk from offset 0.
-  let seekToken = 0;
-  // The value of seekToken at the moment the current chunk began playing
-  // (set inside playChunk).  Stays stable while the chunk plays normally;
-  // changes only when seekTo bumps seekToken and calls playChunk for the new
-  // target chunk.  The 'ended' handler compares these two values.
-  let currentChunkSeekToken = 0;
   // Scrubbing: while the user drags the seek bar, timeupdate must not yank the
   // thumb back; the real seek is committed on pointer release.
   let scrubbing = false;
   let scrubValue = 0;
-  // Seeking ahead to a not-yet-ready chunk: suppress timeupdate from the old
-  // chunk overwriting the committed position while we wait for the probe.
-  let seekingAhead = false;
-  // True between audio.currentTime assignment and the 'seeked' event: suppress
-  // timeupdate from firing before the browser applies the seek.
-  let seekingInChunk = false;
-  // Authoritative intended global position (page-level seconds).
-  // Updated synchronously by seekTo() and by timeupdate (when not seeking).
-  // relativeSeek() reads this — NOT seek.value / audio.currentTime — so that
-  // rapid consecutive presses accumulate correctly even across chunk boundaries
-  // while an async chunk-switch is in flight.
-  let committedPos = 0;
 
   // ------------------------------------------------------------------
   // UI sync
@@ -292,7 +265,6 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
   }
 
   function setElapsed(t: number): void {
-    committedPos = t;
     elapsedEl.textContent = formatTime(t);
     seek.value = String(t);
   }
@@ -314,9 +286,6 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     const url = pageChunkUrl(bookId, narratingPage, i);
     if (!chunks[i]) chunks[i] = { url, duration: 0, ready: false };
     currentChunk = i;
-    // Snapshot the current seekToken so the 'ended' handler can detect whether
-    // a cross-chunk seek displaced this chunk before it finished playing.
-    currentChunkSeekToken = seekToken;
     autoPlay = auto;
     audio.src = url;
     audio.load(); // resets playbackRate to 1; re-applied in the canplay handler
@@ -354,16 +323,6 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
       if (waitingForChunk === i) {
         waitingForChunk = null;
         playChunk(i, true);
-      } else if (pendingSeekChunk === i) {
-        // A seek was requested for this chunk while it was still loading.
-        pendingSeekChunk = null;
-        seekingAhead = false;
-        const offset = pendingSeekOffset ?? 0;
-        pendingSeekOffset = null;
-        const wantPlay = status === "playing" || status === "generating";
-        playChunk(i, wantPlay);
-        // pendingSeekOffset is read in canplay; re-set it so canplay applies it.
-        pendingSeekOffset = offset;
       }
       probeChunk(page, i + 1, token);
     };
@@ -391,14 +350,7 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     currentChunk = 0;
     waitingForChunk = null;
     pendingSeekOffset = null;
-    pendingSeekChunk = null;
-    seekingAhead = false;
-    seekingInChunk = false;
     autoPlay = auto;
-    // Reset seek-ownership tokens for the new page so no stale 'ended' from
-    // the previous page can advance past the first chunk.
-    seekToken = 0;
-    currentChunkSeekToken = 0;
 
     audio.pause();
     audio.removeAttribute("src");
@@ -459,7 +411,6 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     // load() (called by playChunk) reset playbackRate to 1; restore the user's choice.
     audio.playbackRate = playbackRate;
     if (pendingSeekOffset != null) {
-      seekingInChunk = true; // suppress timeupdate until seeked fires
       audio.currentTime = Math.min(
         pendingSeekOffset,
         isFinite(audio.duration) ? audio.duration : pendingSeekOffset
@@ -475,25 +426,12 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
   });
 
   audio.addEventListener("timeupdate", () => {
-    if (scrubbing) return;       // don't fight a drag
-    if (seekingAhead) return;    // don't revert committed seek while probe is in flight
-    if (seekingInChunk) return;  // don't revert before browser applies currentTime seek
+    if (scrubbing) return; // don't fight a drag
     setElapsed(cumulativeBefore(currentChunk) + audio.currentTime);
-  });
-
-  // Clear seekingInChunk once the browser has applied the currentTime change.
-  audio.addEventListener("seeked", () => {
-    seekingInChunk = false;
   });
 
   audio.addEventListener("ended", () => {
     if (!srcIsCurrent()) return;
-    // Guard against stale 'ended' from the old chunk after a cross-chunk seek.
-    // seekTo() bumps seekToken whenever it takes ownership of playback by
-    // switching away from the current chunk.  The value captured here at
-    // handler-dispatch time will differ from the module-level seekToken if
-    // that happened — so we bail and let the seek drive the next chunk itself.
-    if (currentChunkSeekToken !== seekToken) return;
     const next = currentChunk + 1;
     if (next < chunkCount) {
       if (chunks[next]?.ready) {
@@ -565,16 +503,10 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
   function seekTo(target: number): void {
     // target = page-level seconds
     if (status === "idle") return;
-    // Walk chunks to find which one contains `target`.
-    // Stop as soon as the chunk boundary exceeds target (target is inside this
-    // chunk) OR the chunk's duration is unknown (0 / not yet probed) — in that
-    // case we cannot safely skip past it, so we park the seek here and let
-    // probeChunk complete the job.  Also stop at the last chunk.
     let acc = 0;
     let c = 0;
     for (c = 0; c < chunkCount; c++) {
       const d = chunks[c]?.duration || 0;
-      if (d === 0) break; // unknown duration — can't advance past here
       if (acc + d > target || c === chunkCount - 1) break;
       acc += d;
     }
@@ -583,89 +515,31 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     // otherwise scrubbing out of the parked state leaves the bar frozen.
     const wantPlay = status === "playing" || status === "generating";
     if (c === currentChunk) {
-      // Clear any pending ahead-seek since we've committed to the current chunk.
-      seekingAhead = false;
-      pendingSeekChunk = null;
-      // If the audio element has loaded (has metadata), seek directly.
-      // If it's still loading (readyState < HAVE_METADATA), stash the offset
-      // as a pendingSeekOffset so the canplay handler applies it on load.
-      if (audio.readyState >= HTMLMediaElement.HAVE_METADATA) {
-        seekingInChunk = true; // suppress timeupdate until 'seeked' fires
-        audio.currentTime = offset;
-        pendingSeekOffset = null;
-      } else {
-        pendingSeekOffset = offset;
-      }
+      audio.currentTime = offset;
       if (wantPlay && audio.paused) audio.play().then(() => setStatus("playing")).catch(() => {});
     } else if (chunks[c]?.ready) {
-      // AUTHORITATIVELY take over playback: stop the old chunk so it cannot
-      // independently reach its end and fire 'ended', which would call
-      // playChunk(currentChunk+1) from offset 0 — the "repeat from chunk start"
-      // bug.  Bumping seekToken invalidates any already-dispatched 'ended'
-      // events from the old chunk that are still in the event queue.
-      audio.pause();
-      seekToken++;
       pendingSeekOffset = offset;
       playChunk(c, wantPlay);
     } else {
-      // Chunk not synthesized yet — park the seek.  The old chunk must be
-      // stopped immediately: if it plays to its end, the 'ended' handler would
-      // advance to currentChunk+1 independently, ignoring pendingSeekChunk.
-      // Bumping seekToken additionally invalidates any 'ended' already in-flight.
-      audio.pause();
-      seekToken++;
-      pendingSeekChunk = c;
-      pendingSeekOffset = offset;
-      seekingAhead = true;
-      // Keep status as-is (playing/paused) — probeChunk resolution will resume.
+      return; // chunk not synthesized yet — ignore (genuine race only)
     }
     setElapsed(target);
   }
 
-  // Relative seek: move currentTime by delta seconds, clamped to [0, loaded].
-  //
-  // Source of truth for current position: `committedPos` — the last value written
-  // by setElapsed(), updated synchronously on every seekTo() call and on every
-  // timeupdate (when not seeking).
-  //
-  // Why NOT `seek.value` / `audio.currentTime`:
-  //   - After a cross-chunk seek, `playChunk` calls `audio.load()` which resets
-  //     `currentTime` to 0 before `canplay` fires; reading it on the second press
-  //     would see 0 and both presses would produce the same target.
-  //   - `seek.value` is a string that may transiently lag or be overwritten.
-  //   - `committedPos` is set atomically inside `setElapsed` for every seekTo
-  //     call AND for every timeupdate tick, so two rapid presses always accumulate
-  //     correctly: press-1 writes committedPos=38, press-2 reads 38→48.
-  //
-  // Upper-clamp strategy:
-  //   Apply the upper clamp (to `totalLoaded`) ONLY when we know totalLoaded
-  //   already covers the committed position — i.e., all chunks up to and including
-  //   the one that contains committedPos are probed.  If we are mid-seek into an
-  //   unprobed region (seekingAhead=true) or committedPos > totalLoaded, skip the
-  //   upper clamp so the target can accumulate freely; seekTo will park it as a
-  //   pendingSeekChunk and apply it once the probe completes.
+  // Relative seek: move the playhead by `delta` seconds from the current
+  // position, clamped to [0, total loaded].  Deliberately simple/best-effort —
+  // reliable seeking across the streamed per-chunk audio files is its own effort
+  // (Web Audio timeline rewrite, see open_issues.md #32).
   function relativeSeek(delta: number): void {
     if (status === "idle") return;
-    // Authoritative current position — accumulates across rapid presses.
-    const currentPos = scrubbing ? scrubValue : committedPos;
+    const currentPos = scrubbing
+      ? scrubValue
+      : cumulativeBefore(currentChunk) + audio.currentTime;
     let totalLoaded = 0;
-    let allProbed = true;
-    for (let i = 0; i < chunkCount; i++) {
-      const c = chunks[i];
-      if (!c?.ready) { allProbed = false; break; }
-      totalLoaded += c.duration;
-    }
-    const rawTarget = currentPos + delta;
-    // Only apply the upper clamp when ALL chunk durations are known — meaning
-    // totalLoaded is the true maximum.  If any chunk is still unprobed, we
-    // cannot know the real total, so we skip the upper clamp entirely.  seekTo
-    // will park the seek as pendingSeekChunk and apply it once probeChunk fires.
-    // This prevents the second rapid press from snapping back to the last known
-    // chunk boundary when the first press crossed into an unprobed region.
-    const newTarget = (allProbed && totalLoaded > 0)
-      ? Math.max(0, Math.min(totalLoaded, rawTarget))
-      : Math.max(0, rawTarget);
-    seekTo(newTarget);
+    for (const c of chunks) totalLoaded += c?.duration || 0;
+    const raw = currentPos + delta;
+    const target = totalLoaded > 0 ? Math.max(0, Math.min(totalLoaded, raw)) : Math.max(0, raw);
+    seekTo(target);
   }
 
   bar.querySelectorAll<HTMLButtonElement>(".narrate-seek-rel").forEach((btn) => {

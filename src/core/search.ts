@@ -11,11 +11,8 @@
  *   - Cache extracted text per PDFDocumentProxy instance so re-searching
  *     is fast (the WeakMap key is the proxy itself — GC-safe)
  *   - Expose mapPdfRectToViewport as a pure function for the highlight layer
- *   - Issue #25: expose searchPdfFuzzy() which uses Fuse.js to tolerate
- *     typos/partial matches; the search-bar falls back to it when exact
- *     search finds nothing.
  *
- * Matching strategy (exact):
+ * Matching strategy:
  *   Each page's text items are concatenated (in the order PDF.js returns them).
  *   We search the concatenated string for the query; each occurrence is mapped
  *   back to the text item(s) that overlap the match byte range.
@@ -25,17 +22,8 @@
  *   boundaries determine the bounding box. This is intentional and acceptable
  *   for the vast majority of technical book queries (single words or short
  *   phrases). A multi-item span deviation is noted in the delivery report.
- *
- * Matching strategy (fuzzy, Issue #25):
- *   Fuse.js is run over the set of text items on each page. Each item is a
- *   "document" with a `str` field. Fuse scores each item and those above the
- *   threshold are returned as matches (with the item's bounding box). This
- *   enables typo-tolerance and partial-word matching without requiring a
- *   separate index build step. Fuzzy results are sorted by Fuse score
- *   (best first) across all pages.
  */
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import Fuse from "fuse.js";
 
 // ------------------------------------------------------------------
 // Public types
@@ -279,174 +267,6 @@ export async function* searchPdf(
     // the event loop, and a setTimeout(0) per page added seconds of latency on
     // a 600+ page book. The caller jumps to the first match as soon as it
     // arrives, so the full scan can finish in the background.
-  }
-}
-
-// ------------------------------------------------------------------
-// Fuzzy search (Issue #25)
-// ------------------------------------------------------------------
-
-/**
- * Fuse.js score threshold for a word-token match to be kept.
- * Fuse scores run from 0 (perfect) to 1 (no match). 0.25 allows
- * 1-2 character typos in a word while rejecting poor matches that
- * caused the old 0.45 threshold to return constant/garbage results.
- */
-const FUZZY_SCORE_THRESHOLD = 0.25;
-
-/** Maximum matches returned from a fuzzy search (to keep results useful). */
-const FUZZY_MAX_RESULTS = 50;
-
-/**
- * Split a string into unique lowercase words (3+ characters) for token indexing.
- * Short words (≤2 chars) are excluded to reduce noise.
- */
-function tokenize(text: string): string[] {
-  return Array.from(
-    new Set(
-      text
-        .toLowerCase()
-        .split(/\W+/)
-        .filter((w) => w.length >= 3)
-    )
-  );
-}
-
-/**
- * Fuzzy search over a PDF document using Fuse.js.
- *
- * Strategy (fixed from the broken per-item approach):
- *   1. Extract the unique word tokens from each page's full text.
- *   2. Build a Fuse index over those word tokens.
- *   3. For each query word, find token matches whose Fuse score is ≤
- *      FUZZY_SCORE_THRESHOLD (tight enough to reject noise, permissive
- *      enough for 1-2 character typos).
- *   4. Map matched tokens back to the text items (spans) that contain them.
- *   5. Collect all candidate (page, spanIdx, bestScore) tuples across the
- *      whole document, then sort globally by score (best first) before
- *      yielding — so results are relevance-ordered, not page-ordered.
- *
- * This approach prevents the "constant results" bug: a nonsense query like
- * "zzzqqq" produces no token matches (score > threshold for every word), and
- * a typo like "tranformer" matches "transformer" specifically rather than
- * surfacing the same first-page items on every query.
- *
- * Use this as a fallback when searchPdf() finds zero exact matches — the
- * search-bar calls it automatically when the exact scan returns nothing.
- */
-export async function* searchPdfFuzzy(
-  pdf: PDFDocumentProxy,
-  query: string
-): AsyncGenerator<SearchMatch> {
-  if (!query.trim()) return;
-
-  // Split the query into individual words so multi-word queries like
-  // "tranformer archteture" each get their own fuzzy match pass.
-  const queryWords = query
-    .toLowerCase()
-    .split(/\W+/)
-    .filter((w) => w.length >= 2);
-
-  if (queryWords.length === 0) return;
-
-  // Collect all candidate matches across the whole document as
-  // { page, spanIdx, score } tuples, then sort globally by score.
-  interface Candidate {
-    page: number;
-    spanIdx: number;
-    score: number;
-  }
-  const candidates: Candidate[] = [];
-
-  for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
-    const cache = await extractPageCache(pdf, pageNum);
-    if (cache.spans.length === 0) continue;
-
-    // Build a deduplicated word-token list from this page's full text.
-    // Each token records which spans contain it so we can map back.
-    const tokens = tokenize(cache.text);
-    if (tokens.length === 0) continue;
-
-    // Fuse index over the token strings (one entry per unique word).
-    const fuseItems = tokens.map((word) => ({ word }));
-    const fuse = new Fuse(fuseItems, {
-      keys: ["word"],
-      includeScore: true,
-      // Tight threshold: only genuine typos (1-2 edits), not arbitrary noise.
-      threshold: FUZZY_SCORE_THRESHOLD,
-      // Require at least 3 chars so very short words don't over-match.
-      minMatchCharLength: Math.max(2, Math.min(queryWords[0]!.length, 3)),
-      // ignoreLocation: false (default) — positional matching within the
-      // short token strings is irrelevant, but we leave it false because
-      // each token IS its full string (location is always 0).
-      ignoreLocation: true,
-    });
-
-    // For each query word, find which page-tokens it fuzzy-matches.
-    const matchedWords = new Set<string>();
-    let bestScoreForPage = 1; // track the best (lowest) score on this page
-
-    for (const qWord of queryWords) {
-      const results = fuse.search(qWord);
-      for (const r of results) {
-        if ((r.score ?? 1) <= FUZZY_SCORE_THRESHOLD) {
-          matchedWords.add(r.item.word);
-          if ((r.score ?? 1) < bestScoreForPage) {
-            bestScoreForPage = r.score ?? 1;
-          }
-        }
-      }
-    }
-
-    if (matchedWords.size === 0) continue;
-
-    // Map matched tokens back to spans: a span qualifies if any of its
-    // words appears in matchedWords.
-    for (let spanIdx = 0; spanIdx < cache.spans.length; spanIdx++) {
-      const span = cache.spans[spanIdx]!;
-      const itemWords = tokenize(span.item.str);
-      const hit = itemWords.some((w) => matchedWords.has(w));
-      if (hit) {
-        candidates.push({ page: pageNum, spanIdx, score: bestScoreForPage });
-      }
-    }
-  }
-
-  if (candidates.length === 0) return;
-
-  // Global sort by score ascending (best match first), with page as
-  // tie-breaker so adjacent results on the same page stay together.
-  candidates.sort((a, b) => {
-    const ds = a.score - b.score;
-    return ds !== 0 ? ds : a.page - b.page;
-  });
-
-  // Deduplicate: same (page, spanIdx) can appear if multiple query words matched.
-  const seen = new Set<string>();
-  let totalYielded = 0;
-
-  for (const { page, spanIdx } of candidates) {
-    if (totalYielded >= FUZZY_MAX_RESULTS) break;
-
-    const key = `${page}:${spanIdx}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-
-    // Retrieve the cached page data.
-    const cache = await extractPageCache(pdf, page);
-    const span = cache.spans[spanIdx];
-    if (!span) continue;
-
-    const snippet = buildSnippet(cache.text, span.start, span.end);
-    const rect = itemToPdfRect(span.item, 0, span.item.str.length);
-
-    yield {
-      page,
-      snippet,
-      rects: [rect],
-    };
-
-    totalYielded++;
   }
 }
 

@@ -22,7 +22,7 @@ import { readFileSync } from "fs";
 import { resolve } from "path";
 import * as pdfjsLib from "pdfjs-dist";
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import { searchPdf, searchPdfFuzzy, mapPdfRectToViewport, type SearchMatch } from "../../src/core/search.js";
+import { searchPdf, mapPdfRectToViewport, type SearchMatch } from "../../src/core/search.js";
 
 // ------------------------------------------------------------------
 // Fixture helpers
@@ -311,85 +311,5 @@ describe("searchPdf — caching", () => {
     expect(firstCount).toBe(1);
     // Second run: cached — no additional getTextContent calls
     expect(secondCount).toBe(1);
-  });
-});
-
-// ------------------------------------------------------------------
-// 9. searchPdfFuzzy — core correctness tests (Issue #25 fix)
-// ------------------------------------------------------------------
-
-async function collectFuzzy(
-  pdf: PDFDocumentProxy,
-  query: string
-): Promise<SearchMatch[]> {
-  const results: SearchMatch[] = [];
-  for await (const match of searchPdfFuzzy(pdf, query)) {
-    results.push(match);
-  }
-  return results;
-}
-
-describe("searchPdfFuzzy — typo tolerance", () => {
-  it("finds 'Alpha' when querying the misspelled 'Alph' (partial)", async () => {
-    const pdf = await openParagraphs();
-    const matches = await collectFuzzy(pdf, "Alph");
-    // Should find the passage containing Alpha
-    expect(matches.length).toBeGreaterThan(0);
-    const hasAlpha = matches.some((m) => m.snippet.toLowerCase().includes("alpha"));
-    expect(hasAlpha).toBe(true);
-  });
-
-  it("finds 'Beta' when querying misspelled 'Betta'", async () => {
-    const pdf = await openParagraphs();
-    const matches = await collectFuzzy(pdf, "Betta");
-    expect(matches.length).toBeGreaterThan(0);
-    const hasBeta = matches.some((m) => m.snippet.toLowerCase().includes("beta"));
-    expect(hasBeta).toBe(true);
-  });
-});
-
-describe("searchPdfFuzzy — nonsense query returns no results", () => {
-  it("returns zero or very few matches for a random nonsense query 'zzzqqq'", async () => {
-    const pdf = await openParagraphs();
-    const matches = await collectFuzzy(pdf, "zzzqqq");
-    // A nonsense query should return nothing meaningful
-    expect(matches.length).toBe(0);
-  });
-
-  it("returns zero matches for 'xyzzy_nonexistent_999'", async () => {
-    const pdf = await openThreePages();
-    const matches = await collectFuzzy(pdf, "xyzzy_nonexistent_999");
-    expect(matches.length).toBe(0);
-  });
-});
-
-describe("searchPdfFuzzy — different queries return different results", () => {
-  it("results for 'Alph' differ from results for 'Delt'", async () => {
-    const pdf = await openParagraphs();
-    const alphaMatches = await collectFuzzy(pdf, "Alph");
-    const deltaMatches = await collectFuzzy(pdf, "Delt");
-
-    // Both should find something
-    expect(alphaMatches.length).toBeGreaterThan(0);
-    expect(deltaMatches.length).toBeGreaterThan(0);
-
-    // The snippets should not be identical sets — they should differ
-    const alphaSnippets = alphaMatches.map((m) => m.snippet).sort().join("|");
-    const deltaSnippets = deltaMatches.map((m) => m.snippet).sort().join("|");
-    expect(alphaSnippets).not.toBe(deltaSnippets);
-  });
-});
-
-describe("searchPdfFuzzy — empty query returns nothing", () => {
-  it("returns zero matches for an empty string", async () => {
-    const pdf = await openParagraphs();
-    const matches = await collectFuzzy(pdf, "");
-    expect(matches.length).toBe(0);
-  });
-
-  it("returns zero matches for whitespace-only query", async () => {
-    const pdf = await openParagraphs();
-    const matches = await collectFuzzy(pdf, "   ");
-    expect(matches.length).toBe(0);
   });
 });

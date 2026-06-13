@@ -24,7 +24,6 @@
     "vitest": "^4.1.8"
   },
   "dependencies": {
-    "fuse.js": "^7.4.2",
     "pdfjs-dist": "^6.0.227"
   }
 }
