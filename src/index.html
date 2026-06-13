@@ -206,9 +206,12 @@
             <input type="file" id="open-file" accept=".pdf" />
           </header>
           <nav>
+            <!-- Chapter nav (added for Issue #12) -->
+            <button id="btn-prev-chapter" aria-label="Previous chapter" disabled>&#171; Ch</button>
             <button id="btn-prev" aria-label="Previous page">&#8592; Prev</button>
             <span id="page-indicator">No document open</span>
             <button id="btn-next" aria-label="Next page">Next &#8594;</button>
+            <button id="btn-next-chapter" aria-label="Next chapter" disabled>Ch &#187;</button>
             <label for="page-input">Go to page:</label>
             <input type="number" id="page-input" min="1" value="1" />
           </nav>
