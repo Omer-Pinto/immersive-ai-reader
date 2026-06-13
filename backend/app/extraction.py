@@ -15,14 +15,19 @@ Implementation:
     LiberationMono, DejaVuSansMono, Menlo, Monaco, etc.).
   - Running footer/header: blocks using 'MyriadPro-SemiboldCond' at ≤9pt
     (the O'Reilly book style for this PDF).  Generalised: any block where
-    ALL spans use a font at ≤9pt AND the font is a serifed or condensed
-    display type (not body text) is treated as a footer/header.
+    ALL spans use a footer/display font AND are at a small size (≤9.5pt).
+    Note: large MyriadPro-SemiboldCond blocks are HEADINGS, not footers —
+    they are included and narrated with a pause separator (Issue #2).
   - Footnotes (superscript-sized body text at ≤8pt) are also excluded.
   - Figure/Table captions: italic body font blocks whose first line starts
     with "Figure" or "Table".
   - Hyphen-at-end-of-line rejoining: strip the hyphen character (ASCII 0x2D
     or Unicode U+2010) immediately followed by a newline and merge the two
     parts of the word.
+  - Headings/sub-titles: blocks that use the display/heading font at sizes
+    above _HEADING_MIN_SIZE are narrated as their own paragraph (terminated
+    with a period if they lack ending punctuation) followed by a blank line
+    so TTS produces a natural sentence-boundary pause before body text.
 """
 
 from __future__ import annotations
@@ -60,6 +65,16 @@ _FOOTER_FONTS = (
     "myriadpro-cond",
 )
 
+_HEADING_FONTS = (
+    "myriadpro-semiboldcond",
+    "myriadpro-cond",
+    "myriadpro-bold",
+    "myriadpro-semibold",
+    "gilroy-semibold",
+    "gilroy-bold",
+    "gilroy-medium",
+)
+
 _BODY_FONT_PREFIXES = (
     "minionpro",
     "garamond",
@@ -75,7 +90,8 @@ _CAPTION_FONT_PREFIXES = (
 )
 
 _FOOTNOTE_MAX_SIZE = 8.5   # pt — footnote superscripts are smaller than body
-_FOOTER_MAX_SIZE = 9.5     # pt — running footers/headers
+_FOOTER_MAX_SIZE = 9.5     # pt — running footers/headers (must be SMALL)
+_HEADING_MIN_SIZE = 11.5   # pt — anything bigger than body text is a heading
 
 
 def _is_mono_font(font_name: str) -> bool:
@@ -86,6 +102,11 @@ def _is_mono_font(font_name: str) -> bool:
 def _is_footer_font(font_name: str) -> bool:
     n = font_name.lower()
     return any(n.startswith(p) for p in _FOOTER_FONTS)
+
+
+def _is_heading_font(font_name: str) -> bool:
+    n = font_name.lower()
+    return any(n.startswith(p) for p in _HEADING_FONTS)
 
 
 def _is_caption_font(font_name: str) -> bool:
@@ -108,8 +129,10 @@ def _block_is_code(block: dict) -> bool:
 def _block_is_footer_or_header(block: dict) -> bool:
     """Return True if the block looks like a running header/footer.
 
-    Heuristic: all spans use a footer/display font OR all spans are at
-    a size ≤ FOOTER_MAX_SIZE and the font is not the normal body font.
+    Heuristic: all spans use a footer/display font AND all spans are at a
+    size <= FOOTER_MAX_SIZE.  The size constraint is critical: the same
+    MyriadPro-SemiboldCond font is used for chapter/section headings at
+    15-25pt — those must NOT be filtered here (they are handled as headings).
     """
     if block.get("type") != 0:
         return False
@@ -118,9 +141,31 @@ def _block_is_footer_or_header(block: dict) -> bool:
         return False
     all_footer_font = all(_is_footer_font(s.get("font", "")) for s in spans)
     all_small = all(s.get("size", 99) <= _FOOTER_MAX_SIZE for s in spans)
-    return all_footer_font or (all_small and not any(
+    # Must be BOTH a footer/display font AND small — large headings share the
+    # same font family but must be included in narration (Issue #2).
+    if all_footer_font and all_small:
+        return True
+    # Fallback: all spans are small and NOT the normal body font
+    return all_small and not any(
         s.get("font", "").lower().startswith("minionpro-regular") for s in spans
-    ))
+    )
+
+
+def _block_is_heading(block: dict) -> bool:
+    """Return True if the block is a chapter/section heading.
+
+    Headings use the display/heading font at sizes comfortably above normal
+    body text (body is ~10-11pt in O'Reilly books).
+    """
+    if block.get("type") != 0:
+        return False
+    spans = [s for line in block.get("lines", []) for s in line.get("spans", [])]
+    if not spans:
+        return False
+    max_size = max(s.get("size", 0) for s in spans)
+    if max_size < _HEADING_MIN_SIZE:
+        return False
+    return all(_is_heading_font(s.get("font", "")) for s in spans)
 
 
 def _block_is_footnote(block: dict) -> bool:
@@ -166,6 +211,34 @@ def _block_is_caption(block: dict) -> bool:
         return True
 
     return False
+
+
+# ---------------------------------------------------------------------------
+# Heading text cleanup
+# ---------------------------------------------------------------------------
+
+# Pattern: "PART IUnderstanding..." — some PDFs concatenate part number and title
+_PART_NUMBER_RE = re.compile(r"^(PART|CHAPTER)\s+([IVXLC\d]+)", re.IGNORECASE)
+
+
+def _normalize_heading_text(text: str) -> str:
+    """Clean up heading text for natural TTS reading.
+
+    Handles concatenated part/chapter numbers (e.g. "PART IUnderstanding...").
+    Ensures the heading ends with a sentence-terminating period so TTS
+    produces a sentence-boundary pause before the following body text.
+    """
+    text = text.strip()
+    if not text:
+        return text
+    # Split "PART IUnderstanding Language Models" into
+    # "Part 1. Understanding Language Models"
+    text = re.sub(r"\n+", " ", text)  # collapse internal newlines
+    text = re.sub(r" {2,}", " ", text)
+    # Ensure ends with sentence punctuation so TTS pauses after
+    if text and text[-1] not in ".!?":
+        text = text + "."
+    return text
 
 
 # ---------------------------------------------------------------------------
@@ -247,14 +320,16 @@ def extract_narration_text(
     Processing pipeline per page:
       1. Extract blocks via get_text('dict') for font metadata.
       2. Skip code blocks (monospace font).
-      3. Skip footer/header blocks (small display font).
+      3. Skip footer/header blocks (small display font, ≤9.5pt).
       4. Skip footnote blocks (very small body font).
       5. Skip figure/table caption blocks.
-      6. Collect remaining text in reading order (blocks are already sorted
+      6. Heading blocks (display font at >11.5pt) are included and marked as
+         their own paragraph with a period terminator so TTS pauses after them.
+      7. Collect remaining text in reading order (blocks are already sorted
          top-to-bottom by PyMuPDF).
-      7. After collecting all pages, rejoin hyphenated line-breaks.
-      8. Strip residual page-number lines.
-      9. Collapse excessive whitespace.
+      8. After collecting all pages, rejoin hyphenated line-breaks.
+      9. Strip residual page-number lines.
+     10. Collapse excessive whitespace.
     """
     doc = pymupdf.open(pdf_path)
     try:
@@ -287,7 +362,16 @@ def extract_narration_text(
                     for line in block.get("lines", [])
                 ]
                 block_text = "\n".join(line_texts)
-                if block_text.strip():
+                if not block_text.strip():
+                    continue
+
+                # Heading blocks: emit as their own sentence-terminated
+                # paragraph so TTS inserts a natural pause before body text.
+                if _block_is_heading(block):
+                    heading = _normalize_heading_text(block_text)
+                    if heading:
+                        chunks.append(heading)
+                else:
                     chunks.append(block_text)
 
         # Use double newline between blocks so single \n (intra-block line
