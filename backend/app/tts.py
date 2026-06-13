@@ -124,11 +124,35 @@ _SILENCE_SAMPLES = 3600  # 0.15 s × 24 000 Hz
 # rather than synthesizing speech.  The sentinel must never appear in real text.
 _HEADING_PAUSE_SENTINEL = "__HEADING_PAUSE__"
 
-# Longer silence emitted after each heading — clearly audible (0.6 s at 24 kHz).
-# This is 4× the normal inter-chunk silence so the boundary is unmistakable.
+# Longer silence emitted after each heading — clearly audible ~1.1 s at 24 kHz.
+# 1.1 s gives a real paragraph-break feel; 0.6 s was too subtle (Issue #15).
 # Both synthesize() (record path) and synthesize_chunk() (streaming path) use
-# the same constant, ensuring live narration and recording are identical (Issue #10).
-_HEADING_SILENCE_SAMPLES = 14400  # 0.6 s × 24 000 Hz
+# the same constant, ensuring live narration and recording are identical (Issue #10/#15).
+_HEADING_SILENCE_SAMPLES = 26400  # 1.1 s × 24 000 Hz
+
+# Sentinel string emitted by extraction.py BEFORE and AFTER each figure/table
+# caption block (Issue #15).  tts.py inserts a ~1.0 s silence for each so the
+# caption stands clearly apart from the surrounding body text.
+_CAPTION_PAUSE_SENTINEL = "__CAPTION_PAUSE__"
+_CAPTION_SILENCE_SAMPLES = 24000  # 1.0 s × 24 000 Hz
+
+# Per-segment voice selection (Issue #15).
+# Chunks that should be spoken in an alternate voice are tagged by extraction.py
+# with a leading "__VOICE:<voice_id>||" prefix.  tts.py strips the tag before
+# synthesis and routes to the indicated voice.  The tag is part of the chunk
+# text stored in _chunk_list_cache, so the choice is deterministic and identical
+# across streaming (synthesize_chunk) and recording (synthesize).
+#
+# Voice assignments:
+#   body text  → DEFAULT_VOICE (af_heart) — warm, natural
+#   headings   → HEADING_VOICE (af_bella) — clear, authoritative
+#   captions   → CAPTION_VOICE (af_sky)   — lighter, distinct
+# Matches  __VOICE:<voice_id>||<text>
+# voice_id uses only letters/digits/underscore (no pipe); || is the separator.
+_VOICE_TAG_RE = re.compile(r"^__VOICE:([A-Za-z0-9_]+)\|\|(.+)$", re.DOTALL)
+
+HEADING_VOICE = "af_bella"
+CAPTION_VOICE = "af_sky"
 
 # Sentence-boundary split pattern: split after . ! ? or a newline.
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?\n])\s*")
@@ -468,6 +492,11 @@ class TTSService:
     # Chunking + per-chunk synthesis (shared by streaming and whole-page)
     # ------------------------------------------------------------------
 
+    # Set of all sentinel strings that represent silence gaps (not speech).
+    _SILENCE_SENTINELS: frozenset[str] = frozenset(
+        [_HEADING_PAUSE_SENTINEL, _CAPTION_PAUSE_SENTINEL]
+    )
+
     def _chunks_for(self, text: str) -> list[str]:
         """Return the deterministic chunk split for *text* (memoized).
 
@@ -479,32 +508,82 @@ class TTSService:
         The espeak phoneme-counting inside _split_into_chunks is serialized by
         _ESPEAK_LOCK; memoizing avoids re-running it on every chunk request.
 
-        Heading-pause sentinels (``__HEADING_PAUSE__``) emitted by extraction.py
-        are preserved verbatim as their own chunk entries so that both
-        ``synthesize()`` (record) and ``synthesize_chunk()`` (streaming) can
-        emit the longer audible silence gap at heading boundaries — keeping the
-        two paths identical (Issue #10).
+        Sentence-pause sentinels (``__HEADING_PAUSE__``, ``__CAPTION_PAUSE__``)
+        emitted by extraction.py are preserved verbatim as their own chunk
+        entries so that both ``synthesize()`` (record) and
+        ``synthesize_chunk()`` (streaming) can emit the longer audible silence
+        gaps at heading and caption boundaries — keeping the two paths identical
+        (Issue #10/#15).
+
+        Voice-tagged chunks (``__VOICE:<voice>||<text>``) emitted by
+        extraction.py for headings and captions are split into phoneme-aware
+        sub-chunks, each retaining its voice tag prefix so that
+        ``_synth_one_chunk_wav`` can route to the correct kokoro voice (Issue #15).
         """
         ckey = hashlib.sha256(text.encode("utf-8")).hexdigest()
         chunks = self._chunk_list_cache.get(ckey)
         if chunks is None:
-            # Split on heading-pause sentinels first, preserving them as
-            # explicit entries.  Each non-sentinel segment is then cleaned and
-            # split into phoneme-aware sub-chunks independently.
-            segments = text.split(_HEADING_PAUSE_SENTINEL)
+            # Tokenise the text into a flat list of raw items: either a sentinel
+            # string or a (possibly voice-tagged) prose segment.  We do a single
+            # linear pass, splitting on BOTH sentinel types.
+            _SENT_HEADING = _HEADING_PAUSE_SENTINEL
+            _SENT_CAPTION = _CAPTION_PAUSE_SENTINEL
+            _ALL_SENTINELS = (_SENT_HEADING, _SENT_CAPTION)
+
+            # Build ordered list of (item, is_sentinel) pairs.
+            raw_items: list[tuple[str, bool]] = []
+            # We split the full text on the first sentinel found, recurse on
+            # the right part — effectively a multi-pattern split preserving order.
+            remainder = text
+            while remainder:
+                # Find the earliest sentinel.
+                best_pos = len(remainder)
+                best_sent = ""
+                for sent in _ALL_SENTINELS:
+                    pos = remainder.find(sent)
+                    if pos != -1 and pos < best_pos:
+                        best_pos = pos
+                        best_sent = sent
+                if best_sent:
+                    before = remainder[:best_pos]
+                    if before:
+                        raw_items.append((before, False))
+                    raw_items.append((best_sent, True))
+                    remainder = remainder[best_pos + len(best_sent):]
+                else:
+                    raw_items.append((remainder, False))
+                    break
+
             chunks = []
-            for seg_idx, segment in enumerate(segments):
-                cleaned = _preprocess_for_tts(segment)
-                if cleaned.strip():
-                    sub = _split_into_chunks(
-                        cleaned,
-                        phoneme_ceiling=_STREAM_PHONEME_CEILING,
-                        lead_phoneme_ceilings=_LEAD_PHONEME_CEILINGS,
-                    )
-                    chunks.extend(sub)
-                # Re-insert the sentinel between segments (not after the last).
-                if seg_idx < len(segments) - 1:
-                    chunks.append(_HEADING_PAUSE_SENTINEL)
+            for item, is_sentinel in raw_items:
+                if is_sentinel:
+                    chunks.append(item)
+                    continue
+                # Check for a voice tag on this segment.
+                m = _VOICE_TAG_RE.match(item.strip())
+                if m:
+                    voice_id, prose = m.group(1), m.group(2)
+                    cleaned = _preprocess_for_tts(prose)
+                    if cleaned.strip():
+                        sub = _split_into_chunks(
+                            cleaned,
+                            phoneme_ceiling=_STREAM_PHONEME_CEILING,
+                            lead_phoneme_ceilings=_LEAD_PHONEME_CEILINGS,
+                        )
+                        # Re-attach voice tag to every sub-chunk so the voice
+                        # choice is deterministic per cache entry.
+                        for sc in sub:
+                            chunks.append(f"__VOICE:{voice_id}||{sc}")
+                else:
+                    cleaned = _preprocess_for_tts(item)
+                    if cleaned.strip():
+                        sub = _split_into_chunks(
+                            cleaned,
+                            phoneme_ceiling=_STREAM_PHONEME_CEILING,
+                            lead_phoneme_ceilings=_LEAD_PHONEME_CEILINGS,
+                        )
+                        chunks.extend(sub)
+
             if not chunks:
                 cleaned = _preprocess_for_tts(text)
                 chunks = ["Page." if not cleaned.strip() else cleaned]
@@ -519,23 +598,45 @@ class TTSService:
         page has been streamed chunk-by-chunk, re-requesting the whole page (or
         the same chunk) is free.
 
-        When ``chunk_text`` is the heading-pause sentinel (``__HEADING_PAUSE__``),
-        returns a WAV of ``_HEADING_SILENCE_SAMPLES`` zeros — the audible gap
-        after a heading.  This makes streaming and recording identical (Issue #10).
+        Sentinel handling (Issue #10/#15):
+        - ``__HEADING_PAUSE__`` → ``_HEADING_SILENCE_SAMPLES`` zeros (1.1 s)
+        - ``__CAPTION_PAUSE__`` → ``_CAPTION_SILENCE_SAMPLES`` zeros (1.0 s)
+        Sentinels are not cached to disk (trivially cheap to regenerate).
+
+        Voice-tagged chunks (``__VOICE:<voice>||<text>``) are synthesized with
+        the specified voice instead of the service default.  The full chunk_text
+        (including the tag) is used as the cache key so heading/caption chunks
+        always get their own cache entries distinct from body chunks with the
+        same prose (Issue #15).
 
         Phonemization (espeak) is serialized by _ESPEAK_LOCK; the inference is
         serialized by _SYNTH_LOCK so only one synthesis runs at a time.
         """
-        # Heading-pause sentinel: return a fixed-length silent WAV (not cached
-        # to disk — it is trivially cheap to regenerate and has no voice/lang
-        # dependency).
+        # Silence sentinels — return WAV of zeros, not cached to disk.
         if chunk_text == _HEADING_PAUSE_SENTINEL:
             buf = io.BytesIO()
-            silence = np.zeros(_HEADING_SILENCE_SAMPLES, dtype=np.float32)
-            sf.write(buf, silence, 24000, format="WAV")
+            sf.write(buf, np.zeros(_HEADING_SILENCE_SAMPLES, dtype=np.float32), 24000, format="WAV")
+            return buf.getvalue()
+        if chunk_text == _CAPTION_PAUSE_SENTINEL:
+            buf = io.BytesIO()
+            sf.write(buf, np.zeros(_CAPTION_SILENCE_SAMPLES, dtype=np.float32), 24000, format="WAV")
             return buf.getvalue()
 
-        key = self._cache_key(chunk_text)
+        # Resolve per-segment voice and actual prose text.
+        # chunk_text may be "__VOICE:<voice_id>||<prose>" or plain prose.
+        m = _VOICE_TAG_RE.match(chunk_text)
+        if m:
+            voice_id = m.group(1)
+            prose = m.group(2)
+        else:
+            voice_id = self._voice
+            prose = chunk_text
+
+        # Cache key includes the full chunk_text (with voice tag if present) so
+        # heading/caption chunks are cached separately from body chunks.
+        key = hashlib.sha256(
+            f"{chunk_text}||{self._lang}".encode("utf-8")
+        ).hexdigest()
         path = self._cache_path(key)
         if path.exists():
             return path.read_bytes()
@@ -543,7 +644,7 @@ class TTSService:
         # Phonemize OUTSIDE _SYNTH_LOCK but INSIDE _ESPEAK_LOCK (done by
         # _phonemize itself).  is_phonemes=True then keeps espeak out of the
         # inference path entirely.
-        phonemes = _phonemize(chunk_text, self._lang)
+        phonemes = _phonemize(prose, self._lang)
 
         with _SYNTH_LOCK:
             # Another request may have synthesized this exact chunk while we
@@ -551,7 +652,7 @@ class TTSService:
             if path.exists():
                 return path.read_bytes()
             kokoro = self._get_kokoro()
-            voice_array: np.ndarray = kokoro.get_voice_style(self._voice)
+            voice_array: np.ndarray = kokoro.get_voice_style(voice_id)
             samples = self._synth_chunk(phonemes, voice_array)
 
         buf = io.BytesIO()
@@ -620,9 +721,12 @@ class TTSService:
             wav = self._synth_one_chunk_wav(chunk_text)
             samples, _sr = sf.read(io.BytesIO(wav), dtype="float32")
             sample_arrays.append(samples)
-            # Sentinel chunks already contain the full heading-pause silence;
+            # Sentinel chunks already contain the full pause silence;
             # skip the normal inter-chunk gap so we don't double-pad.
-            is_sentinel = chunk_text == _HEADING_PAUSE_SENTINEL
+            is_sentinel = chunk_text in (
+                _HEADING_PAUSE_SENTINEL,
+                _CAPTION_PAUSE_SENTINEL,
+            )
             if i < len(chunks) - 1 and not is_sentinel:
                 sample_arrays.append(silence)
 
