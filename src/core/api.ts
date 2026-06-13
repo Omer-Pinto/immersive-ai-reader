@@ -128,6 +128,28 @@ export function pageChunkUrl(bookId: number, page: number, i: number): string {
   return `${BASE}/books/${bookId}/narration/chunk?page=${page}&i=${i}`;
 }
 
+// ------------------------------------------------------------------
+// Sections (TOC-derived chapter boundaries, 0-based pages)
+// ------------------------------------------------------------------
+
+/** One section / chapter entry as returned by the backend. Pages are 0-based. */
+export interface Section {
+  sec_id: string;
+  title: string;
+  level: number;
+  start_page: number;
+  end_page: number;
+}
+
+/** Fetch all sections for a book. Pages in the response are 0-based. */
+export async function getSections(bookId: number): Promise<Section[]> {
+  return handle<Section[]>(await fetch(`${BASE}/books/${bookId}/sections`));
+}
+
+// ------------------------------------------------------------------
+// Recording
+// ------------------------------------------------------------------
+
 /**
  * Synthesize pages [startPage, endPage] (0-based, inclusive) into one WAV file
  * and return it as a Blob for download. Reuses the same TTS pipeline as live
