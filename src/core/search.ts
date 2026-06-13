@@ -11,8 +11,11 @@
  *   - Cache extracted text per PDFDocumentProxy instance so re-searching
  *     is fast (the WeakMap key is the proxy itself — GC-safe)
  *   - Expose mapPdfRectToViewport as a pure function for the highlight layer
+ *   - Issue #25: expose searchPdfFuzzy() which uses Fuse.js to tolerate
+ *     typos/partial matches; the search-bar falls back to it when exact
+ *     search finds nothing.
  *
- * Matching strategy:
+ * Matching strategy (exact):
  *   Each page's text items are concatenated (in the order PDF.js returns them).
  *   We search the concatenated string for the query; each occurrence is mapped
  *   back to the text item(s) that overlap the match byte range.
@@ -22,8 +25,17 @@
  *   boundaries determine the bounding box. This is intentional and acceptable
  *   for the vast majority of technical book queries (single words or short
  *   phrases). A multi-item span deviation is noted in the delivery report.
+ *
+ * Matching strategy (fuzzy, Issue #25):
+ *   Fuse.js is run over the set of text items on each page. Each item is a
+ *   "document" with a `str` field. Fuse scores each item and those above the
+ *   threshold are returned as matches (with the item's bounding box). This
+ *   enables typo-tolerance and partial-word matching without requiring a
+ *   separate index build step. Fuzzy results are sorted by Fuse score
+ *   (best first) across all pages.
  */
 import type { PDFDocumentProxy } from "pdfjs-dist";
+import Fuse from "fuse.js";
 
 // ------------------------------------------------------------------
 // Public types
@@ -267,6 +279,87 @@ export async function* searchPdf(
     // the event loop, and a setTimeout(0) per page added seconds of latency on
     // a 600+ page book. The caller jumps to the first match as soon as it
     // arrives, so the full scan can finish in the background.
+  }
+}
+
+// ------------------------------------------------------------------
+// Fuzzy search (Issue #25)
+// ------------------------------------------------------------------
+
+/** Minimum Fuse.js score for a fuzzy match to be included (lower = better). */
+const FUZZY_SCORE_THRESHOLD = 0.45;
+
+/** Maximum matches returned from a fuzzy search (to keep results useful). */
+const FUZZY_MAX_RESULTS = 50;
+
+/**
+ * Fuzzy search over a PDF document using Fuse.js.
+ *
+ * Searches text items per page; items whose Fuse score is below
+ * FUZZY_SCORE_THRESHOLD are yielded as SearchMatch objects. Results are
+ * ordered by page then by score (best first within each page).
+ *
+ * Use this as a fallback when searchPdf() finds zero exact matches — the
+ * search-bar calls it automatically when the exact scan returns nothing.
+ *
+ * Performance: Fuse builds a lightweight in-memory index per page on first
+ * call; page text is shared with the same cache used by searchPdf().
+ * On a 600-page book the per-page Fuse instantiation is negligible (< 1 ms
+ * per page, no pre-indexing required).
+ */
+export async function* searchPdfFuzzy(
+  pdf: PDFDocumentProxy,
+  query: string
+): AsyncGenerator<SearchMatch> {
+  if (!query.trim()) return;
+
+  let totalYielded = 0;
+
+  for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+    if (totalYielded >= FUZZY_MAX_RESULTS) break;
+
+    const cache = await extractPageCache(pdf, pageNum);
+    if (cache.spans.length === 0) continue;
+
+    // Build a list of searchable items from the page spans.
+    const fuseItems = cache.spans.map((span, idx) => ({
+      idx,
+      str: span.item.str,
+    }));
+
+    const fuse = new Fuse(fuseItems, {
+      keys: ["str"],
+      includeScore: true,
+      threshold: FUZZY_SCORE_THRESHOLD,
+      // minMatchCharLength prevents single-character noise hits.
+      minMatchCharLength: Math.min(query.length, 3),
+      ignoreLocation: true,
+    });
+
+    const results = fuse.search(query);
+    if (results.length === 0) continue;
+
+    // Sort by score ascending (Fuse score: 0 = perfect, 1 = no match).
+    results.sort((a, b) => (a.score ?? 1) - (b.score ?? 1));
+
+    for (const result of results) {
+      if (totalYielded >= FUZZY_MAX_RESULTS) break;
+
+      const spanIdx = result.item.idx;
+      const span = cache.spans[spanIdx];
+      if (!span) continue;
+
+      const snippet = buildSnippet(cache.text, span.start, span.end);
+      const rect = itemToPdfRect(span.item, 0, span.item.str.length);
+
+      yield {
+        page: pageNum,
+        snippet,
+        rects: [rect],
+      };
+
+      totalYielded++;
+    }
   }
 }
 

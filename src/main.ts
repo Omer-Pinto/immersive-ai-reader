@@ -29,6 +29,23 @@ const backBtn = readerColumn.querySelector<HTMLButtonElement>("#btn-library");
 if (!backBtn) throw new Error("Root element #btn-library not found");
 
 // ------------------------------------------------------------------
+// Issue #23: Book title display.
+// ------------------------------------------------------------------
+const bookTitleEl = readerColumn.querySelector<HTMLElement>("#book-title");
+
+function showBookTitle(title: string): void {
+  if (!bookTitleEl) return;
+  bookTitleEl.textContent = title;
+  bookTitleEl.hidden = false;
+}
+
+function hideBookTitle(): void {
+  if (!bookTitleEl) return;
+  bookTitleEl.textContent = "";
+  bookTitleEl.hidden = true;
+}
+
+// ------------------------------------------------------------------
 // Theme system: inject the picker button into the reader header.
 // Applied before the first render so there is no flash of wrong colour.
 // ------------------------------------------------------------------
@@ -114,6 +131,9 @@ async function openBook(book: Book): Promise<void> {
 
   currentBookId = book.id;
 
+  // Issue #23: display the book title in the reader header.
+  showBookTitle(book.title);
+
   // Fetch the stored PDF bytes from the backend and render them.
   const res = await fetch(bookFileUrl(book.id));
   const bytes = new Uint8Array(await res.arrayBuffer());
@@ -144,6 +164,7 @@ async function openBook(book: Book): Promise<void> {
 function returnToLibrary(): void {
   narration.reset();
   currentBookId = null;
+  hideBookTitle();
   app.hidden = true;
   libraryView.hidden = false;
   void library.refresh();

@@ -25,7 +25,7 @@
  */
 
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import { searchPdf, mapPdfRectToViewport, type SearchMatch } from "../core/search.js";
+import { searchPdf, searchPdfFuzzy, mapPdfRectToViewport, type SearchMatch } from "../core/search.js";
 
 // ------------------------------------------------------------------
 // Constants — must match renderer.ts
@@ -235,6 +235,39 @@ export function initSearchBar(opts: SearchBarOptions): SearchBarController {
         activateMatch(0);
       } else {
         updateCount();
+      }
+    }
+
+    if (localAbort.aborted) return;
+
+    // Issue #25: If exact search found nothing, try fuzzy search as a fallback.
+    // The input placeholder updates to signal fuzzy mode so the user understands
+    // why the results differ from exact text.
+    if (!firstActivated && !localAbort.aborted) {
+      searchCount.textContent = "Trying fuzzy…";
+      let fuzzyFirstActivated = false;
+
+      for await (const match of searchPdfFuzzy(currentPdf, query)) {
+        if (localAbort.aborted) break;
+        matches.push(match);
+        if (!fuzzyFirstActivated) {
+          fuzzyFirstActivated = true;
+          firstActivated = true;
+          prevBtn.disabled = false;
+          nextBtn.disabled = false;
+          currentIndex = 0;
+          activateMatch(0);
+        } else {
+          updateCount();
+        }
+      }
+
+      if (!localAbort.aborted && fuzzyFirstActivated) {
+        // Annotate the count to indicate these are fuzzy results.
+        scanning = false;
+        updateCount();
+        searchCount.textContent = searchCount.textContent + " ~fuzzy";
+        return;
       }
     }
 
