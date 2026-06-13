@@ -1,9 +1,27 @@
 /**
- * chapters — derive top-level chapter spans from the PDF outline.
+ * chapters — derive navigable chapter spans from the PDF outline.
  *
- * A "chapter" = a top-level (level-0) OutlineNode in the parsed outline tree.
- * Front-matter entries (Copyright, TOC, Preface), Parts, and real Chapters all
- * appear at the root of the tree and are treated uniformly.
+ * "Chapter" means a real chapter or appendix (title matches
+ * /^\s*(chapter|appendix)\b/i).  Front-matter and Part/Section dividers at
+ * depth 0 are also included as navigation boundaries so the user can still
+ * jump to the Preface, Part headings, Index, etc.
+ *
+ * Algorithm (buildChapters):
+ *  1. Flatten the outline tree depth-first, tracking each node's depth.
+ *  2. Collect two sets:
+ *     a. "Real chapters" — any node whose title matches the chapter/appendix
+ *        pattern (at any depth), that has a resolved page.
+ *     b. "Top-level boundaries" — all depth-0 nodes with a resolved page.
+ *  3. Union the two sets.
+ *  4. Dedup by startPage: if a depth-0 node and a chapter-pattern node share
+ *     the same start page, keep the chapter-pattern node (prefer the more
+ *     specific label).
+ *  5. Sort ascending by startPage.
+ *  6. Assign end pages: each span ends the page before the next boundary
+ *     (or totalPages for the last span).
+ *  7. Fallback: if NO entry matched the chapter/appendix pattern (book uses
+ *     different labelling), fall back to the original top-level-only behavior
+ *     so navigation still works.
  *
  * Each chapter spans from its own start page to (next chapter's start page - 1).
  * The final chapter runs to the last page of the book.
@@ -26,15 +44,47 @@ export interface ChapterSpan {
 }
 
 // ------------------------------------------------------------------
+// Internal helpers
+// ------------------------------------------------------------------
+
+const CHAPTER_PATTERN = /^\s*(chapter|appendix)\b/i;
+
+interface FlatEntry {
+  title: string;
+  page: number;
+  depth: number;
+  isChapter: boolean;
+}
+
+/**
+ * Depth-first flatten of the outline tree.
+ * Entries without a resolved page are excluded (non-navigable).
+ */
+function flattenOutline(nodes: OutlineNode[], depth: number, out: FlatEntry[]): void {
+  for (const node of nodes) {
+    if (node.page !== null) {
+      out.push({
+        title: node.title,
+        page: node.page,
+        depth,
+        isChapter: CHAPTER_PATTERN.test(node.title),
+      });
+    }
+    if (node.children.length > 0) {
+      flattenOutline(node.children, depth + 1, out);
+    }
+  }
+}
+
+// ------------------------------------------------------------------
 // Build chapter list
 // ------------------------------------------------------------------
 
 /**
- * Derive an ordered list of top-level chapters from the outline tree.
+ * Derive an ordered list of navigable chapter spans from the outline tree.
  *
- * Only top-level (root) entries are considered — nested sections are ignored.
- * Entries without a resolved page (`node.page === null`) are skipped because
- * we cannot compute a span for them.
+ * See module doc for the full algorithm.  The public signature is identical
+ * to the original buildChapters — callers need no changes.
  *
  * @param outline  Top-level OutlineNode array (from parseOutline).
  * @param totalPages  Total page count of the document (1-based max).
@@ -43,23 +93,57 @@ export function buildChapters(
   outline: OutlineNode[],
   totalPages: number
 ): ChapterSpan[] {
-  // Collect top-level entries that have a resolved page.
-  const navigable = outline
-    .filter((n): n is OutlineNode & { page: number } => n.page !== null)
-    .map((n) => ({ title: n.title, startPage: n.page! }))
-    .sort((a, b) => a.startPage - b.startPage);
+  if (outline.length === 0) return [];
 
-  if (navigable.length === 0) return [];
+  // Step 1: flatten depth-first.
+  const flat: FlatEntry[] = [];
+  flattenOutline(outline, 0, flat);
 
-  const spans: ChapterSpan[] = [];
-  for (let i = 0; i < navigable.length; i++) {
-    const entry = navigable[i]!;
-    const nextEntry = navigable[i + 1];
-    const endPage = nextEntry !== undefined
-      ? Math.max(entry.startPage, nextEntry.startPage - 1)
-      : totalPages;
-    spans.push({ title: entry.title, startPage: entry.startPage, endPage });
+  if (flat.length === 0) return [];
+
+  // Step 2: check whether any real chapters exist.
+  const hasRealChapters = flat.some((e) => e.isChapter);
+
+  let candidates: FlatEntry[];
+
+  if (!hasRealChapters) {
+    // Fallback: use only top-level entries (original behavior).
+    candidates = flat.filter((e) => e.depth === 0);
+  } else {
+    // Union of:
+    //   a. all chapter/appendix entries (any depth)
+    //   b. all depth-0 entries
+    const chapterEntries = flat.filter((e) => e.isChapter);
+    const topLevelEntries = flat.filter((e) => e.depth === 0);
+
+    // Dedup by startPage: prefer chapter-pattern entries over depth-0 entries
+    // when they share the same page.
+    const chapterPages = new Set(chapterEntries.map((e) => e.page));
+
+    // Top-level entries that do NOT share a page with a real chapter.
+    const uniqueTopLevel = topLevelEntries.filter((e) => !chapterPages.has(e.page));
+
+    candidates = [...chapterEntries, ...uniqueTopLevel];
   }
+
+  if (candidates.length === 0) return [];
+
+  // Step 4+5: sort by startPage ascending.
+  const sorted = candidates
+    .slice()
+    .sort((a, b) => a.page - b.page || (a.isChapter ? -1 : 1)); // tie-break: chapter first
+
+  // Step 6: compute spans.
+  const spans: ChapterSpan[] = [];
+  for (let i = 0; i < sorted.length; i++) {
+    const entry = sorted[i]!;
+    const nextEntry = sorted[i + 1];
+    const endPage = nextEntry !== undefined
+      ? Math.max(entry.page, nextEntry.page - 1)
+      : totalPages;
+    spans.push({ title: entry.title, startPage: entry.page, endPage });
+  }
+
   return spans;
 }
 

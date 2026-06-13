@@ -22,18 +22,64 @@ const twoChapterOutline: OutlineNode[] = [
   { title: "Chapter 2", page: 25, children: [] },
 ];
 
-/** Book with front-matter + parts (like a real technical book). */
-const technicalOutline: OutlineNode[] = [
+/**
+ * Flat technical book with front-matter + top-level parts (NO chapter-pattern
+ * entries at any level) — exercises the FALLBACK path (top-level only).
+ */
+const flatTechnicalOutline: OutlineNode[] = [
   { title: "Copyright", page: 1, children: [] },
   { title: "Table of Contents", page: 3, children: [] },
-  { title: "Part I", page: 7, children: [
-    { title: "Chapter 1: Introduction", page: 7, children: [] },
-    { title: "Chapter 2: Basics", page: 25, children: [] },
-  ]},
-  { title: "Part II", page: 59, children: [
-    { title: "Chapter 3: Advanced", page: 59, children: [] },
-  ]},
+  { title: "Part I", page: 7, children: [] },
+  { title: "Part II", page: 59, children: [] },
   { title: "Index", page: 120, children: [] },
+];
+
+/**
+ * Nested technical book that MIRRORS the real "Hands-On LLM" book (book id 10):
+ *
+ *   depth 0: Copyright (p1), Table of Contents (p3), Preface (p7),
+ *            Part I (p25),  Part II (p131), Part III (p190)
+ *   depth 1 under Part I:  Chapter 1 (p25), Chapter 2 (p59), Chapter 3 (p90)
+ *   depth 1 under Part II: Chapter 4 (p131), Chapter 5 (p160)
+ *   depth 1 under Part III: Chapter 6 (p190), Appendix A (p230)
+ *   depth 0: Index (p260)
+ *
+ * Expected boundaries after the fix (dedup Part/Ch sharing same page,
+ * prefer chapter label):
+ *   Copyright(1), TOC(3), Preface(7), Ch1(25), Ch2(59), Ch3(90),
+ *   Ch4(131), Ch5(160), Ch6(190), AppA(230), Index(260)
+ *   — totalPages 300.
+ */
+const nestedTechnicalOutline: OutlineNode[] = [
+  { title: "Copyright",          page: 1,   children: [] },
+  { title: "Table of Contents",  page: 3,   children: [] },
+  { title: "Preface",            page: 7,   children: [] },
+  {
+    title: "Part I. Understanding",
+    page: 25,
+    children: [
+      { title: "Chapter 1. An Introduction",   page: 25,  children: [] },
+      { title: "Chapter 2. Tokens and Models", page: 59,  children: [] },
+      { title: "Chapter 3. Embeddings",        page: 90,  children: [] },
+    ],
+  },
+  {
+    title: "Part II. Using",
+    page: 131,
+    children: [
+      { title: "Chapter 4. Text Classification", page: 131, children: [] },
+      { title: "Chapter 5. Retrieval",           page: 160, children: [] },
+    ],
+  },
+  {
+    title: "Part III. Training",
+    page: 190,
+    children: [
+      { title: "Chapter 6. Fine-tuning",   page: 190, children: [] },
+      { title: "Appendix A. Data Formats", page: 230, children: [] },
+    ],
+  },
+  { title: "Index", page: 260, children: [] },
 ];
 
 /** Single-chapter book (no next chapter). */
@@ -49,7 +95,7 @@ const outlineWithNullPages: OutlineNode[] = [
 ];
 
 // ------------------------------------------------------------------
-// buildChapters
+// buildChapters — two-chapter flat book
 // ------------------------------------------------------------------
 
 describe("buildChapters", () => {
@@ -65,19 +111,67 @@ describe("buildChapters", () => {
     expect(spans[1]?.endPage).toBe(100);
   });
 
-  it("derives correct spans for technical book with front-matter", () => {
-    const spans = buildChapters(technicalOutline, 130);
+  // ------------------------------------------------------------------
+  // Fallback path: outline with no chapter/appendix labels → top-level only
+  // ------------------------------------------------------------------
+
+  it("fallback: flat outline with no chapter labels → top-level entries only", () => {
+    const spans = buildChapters(flatTechnicalOutline, 130);
     expect(spans).toHaveLength(5);
-    // Copyright: 1 to 2 (next TOC at 3)
-    expect(spans[0]).toEqual({ title: "Copyright", startPage: 1, endPage: 2 });
-    // TOC: 3 to 6 (next Part I at 7)
-    expect(spans[1]).toEqual({ title: "Table of Contents", startPage: 3, endPage: 6 });
-    // Part I: 7 to 58 (next Part II at 59)
-    expect(spans[2]).toEqual({ title: "Part I", startPage: 7, endPage: 58 });
-    // Part II: 59 to 119 (next Index at 120)
-    expect(spans[3]).toEqual({ title: "Part II", startPage: 59, endPage: 119 });
-    // Index: 120 to 130 (end of book)
-    expect(spans[4]).toEqual({ title: "Index", startPage: 120, endPage: 130 });
+    expect(spans[0]).toEqual({ title: "Copyright",        startPage: 1,   endPage: 2   });
+    expect(spans[1]).toEqual({ title: "Table of Contents",startPage: 3,   endPage: 6   });
+    expect(spans[2]).toEqual({ title: "Part I",           startPage: 7,   endPage: 58  });
+    expect(spans[3]).toEqual({ title: "Part II",          startPage: 59,  endPage: 119 });
+    expect(spans[4]).toEqual({ title: "Index",            startPage: 120, endPage: 130 });
+  });
+
+  // ------------------------------------------------------------------
+  // Primary fix: nested outline with Part > Chapter structure (book id 10)
+  // ------------------------------------------------------------------
+
+  it("nested outline: extracts real chapters, deduplicates Part/Chapter sharing a page", () => {
+    const spans = buildChapters(nestedTechnicalOutline, 300);
+    // Expected: Copyright, TOC, Preface, Ch1–6, AppA, Index (11 entries)
+    // Parts I/II/III are deduped away because Ch1/Ch4/Ch6 share their start pages.
+    expect(spans).toHaveLength(11);
+
+    expect(spans[0]).toEqual({ title: "Copyright",                    startPage: 1,   endPage: 2   });
+    expect(spans[1]).toEqual({ title: "Table of Contents",            startPage: 3,   endPage: 6   });
+    expect(spans[2]).toEqual({ title: "Preface",                      startPage: 7,   endPage: 24  });
+    expect(spans[3]).toEqual({ title: "Chapter 1. An Introduction",   startPage: 25,  endPage: 58  });
+    expect(spans[4]).toEqual({ title: "Chapter 2. Tokens and Models", startPage: 59,  endPage: 89  });
+    expect(spans[5]).toEqual({ title: "Chapter 3. Embeddings",        startPage: 90,  endPage: 130 });
+    expect(spans[6]).toEqual({ title: "Chapter 4. Text Classification",startPage: 131, endPage: 159 });
+    expect(spans[7]).toEqual({ title: "Chapter 5. Retrieval",         startPage: 160, endPage: 189 });
+    expect(spans[8]).toEqual({ title: "Chapter 6. Fine-tuning",       startPage: 190, endPage: 229 });
+    expect(spans[9]).toEqual({ title: "Appendix A. Data Formats",     startPage: 230, endPage: 259 });
+    expect(spans[10]).toEqual({ title: "Index",                       startPage: 260, endPage: 300 });
+  });
+
+  it("nested outline: page 34 is inside Chapter 1 (25–58), NOT Part I", () => {
+    const spans = buildChapters(nestedTechnicalOutline, 300);
+    const ch = chapterForPage(spans, 34);
+    expect(ch?.title).toBe("Chapter 1. An Introduction");
+    expect(ch?.startPage).toBe(25);
+    expect(ch?.endPage).toBe(58);
+  });
+
+  it("nested outline: nextChapterStart from page 34 → Chapter 2 (59), not Part II (131)", () => {
+    const spans = buildChapters(nestedTechnicalOutline, 300);
+    expect(nextChapterStart(spans, 34)).toBe(59);
+  });
+
+  it("nested outline: prevChapterStart from mid-Chapter 5 → Chapter 4 start (131)", () => {
+    const spans = buildChapters(nestedTechnicalOutline, 300);
+    // page 170 is in Chapter 5 (160–189)
+    expect(prevChapterStart(spans, 170)).toBe(131);
+  });
+
+  it("nested outline: entire-chapter from page 34 spans 25–58", () => {
+    const spans = buildChapters(nestedTechnicalOutline, 300);
+    const ch = chapterForPage(spans, 34);
+    expect(ch).not.toBeNull();
+    expect({ start: ch!.startPage, end: ch!.endPage }).toEqual({ start: 25, end: 58 });
   });
 
   it("skips entries with null page", () => {
@@ -99,11 +193,30 @@ describe("buildChapters", () => {
   it("sorts entries by startPage regardless of outline order", () => {
     const unordered: OutlineNode[] = [
       { title: "Chapter 3", page: 50, children: [] },
-      { title: "Chapter 1", page: 1, children: [] },
+      { title: "Chapter 1", page: 1,  children: [] },
       { title: "Chapter 2", page: 25, children: [] },
     ];
     const spans = buildChapters(unordered, 75);
     expect(spans.map((s) => s.title)).toEqual(["Chapter 1", "Chapter 2", "Chapter 3"]);
+  });
+
+  // ------------------------------------------------------------------
+  // Appendix-pattern matching
+  // ------------------------------------------------------------------
+
+  it("appendix entries are treated as real chapters", () => {
+    const outline: OutlineNode[] = [
+      { title: "Preface",    page: 1,  children: [] },
+      { title: "Chapter 1", page: 10, children: [] },
+      { title: "Appendix B. More Detail", page: 50, children: [] },
+    ];
+    const spans = buildChapters(outline, 60);
+    // Preface: depth-0, no chapter children → included
+    // Ch1 + AppB: chapter-pattern
+    expect(spans).toHaveLength(3);
+    expect(spans[0]?.title).toBe("Preface");
+    expect(spans[1]?.title).toBe("Chapter 1");
+    expect(spans[2]?.title).toBe("Appendix B. More Detail");
   });
 });
 
@@ -153,8 +266,8 @@ describe("chapterForPage", () => {
   it("page 52 is in chapter that spans 25-58", () => {
     const outline: OutlineNode[] = [
       { title: "Front Matter", page: 1, children: [] },
-      { title: "Chapter 1", page: 25, children: [] },
-      { title: "Chapter 2", page: 59, children: [] },
+      { title: "Chapter 1",    page: 25, children: [] },
+      { title: "Chapter 2",    page: 59, children: [] },
     ];
     const s = buildChapters(outline, 200);
     const ch = chapterForPage(s, 52);
@@ -166,9 +279,9 @@ describe("chapterForPage", () => {
   // Entire chapter from page 52: should be 25–58
   it("entire chapter from page 52: 25–58", () => {
     const outline: OutlineNode[] = [
-      { title: "Front Matter", page: 1, children: [] },
-      { title: "Chapter 1", page: 25, children: [] },
-      { title: "Chapter 2", page: 59, children: [] },
+      { title: "Front Matter", page: 1,  children: [] },
+      { title: "Chapter 1",    page: 25, children: [] },
+      { title: "Chapter 2",    page: 59, children: [] },
     ];
     const s = buildChapters(outline, 200);
     const ch = chapterForPage(s, 52);
@@ -179,9 +292,9 @@ describe("chapterForPage", () => {
   // Rest of chapter from page 52: should be 52–58
   it("rest of chapter from page 52: 52–58", () => {
     const outline: OutlineNode[] = [
-      { title: "Front Matter", page: 1, children: [] },
-      { title: "Chapter 1", page: 25, children: [] },
-      { title: "Chapter 2", page: 59, children: [] },
+      { title: "Front Matter", page: 1,  children: [] },
+      { title: "Chapter 1",    page: 25, children: [] },
+      { title: "Chapter 2",    page: 59, children: [] },
     ];
     const s = buildChapters(outline, 200);
     const ch = chapterForPage(s, 52);
@@ -215,9 +328,18 @@ describe("nextChapterStart", () => {
     expect(nextChapterStart([], 5)).toBeNull();
   });
 
-  it("works for technical book: from Part I → Part II start", () => {
-    const s = buildChapters(technicalOutline, 130);
-    // Page 30 is in Part I (7–58); next chapter is Part II at 59.
+  it("nested book: from mid-Chapter-1 (page 34) → Chapter 2 start (59), not Part II (131)", () => {
+    const spans = buildChapters(nestedTechnicalOutline, 300);
+    expect(nextChapterStart(spans, 34)).toBe(59);
+  });
+
+  it("nested book: from last page of Chapter 3 (129) → Chapter 4 start (131)", () => {
+    const spans = buildChapters(nestedTechnicalOutline, 300);
+    expect(nextChapterStart(spans, 129)).toBe(131);
+  });
+
+  it("fallback book: page 30 in Part I → Part II start (59)", () => {
+    const s = buildChapters(flatTechnicalOutline, 130);
     expect(nextChapterStart(s, 30)).toBe(59);
   });
 });
@@ -245,9 +367,18 @@ describe("prevChapterStart", () => {
     expect(prevChapterStart([], 5)).toBeNull();
   });
 
-  it("works for technical book: from Part II → Part I start", () => {
-    const s = buildChapters(technicalOutline, 130);
-    // Page 60 is in Part II (59–119); prev chapter is Part I at 7.
+  it("nested book: from mid-Chapter 5 (page 170) → Chapter 4 start (131)", () => {
+    const spans = buildChapters(nestedTechnicalOutline, 300);
+    expect(prevChapterStart(spans, 170)).toBe(131);
+  });
+
+  it("nested book: from Chapter 2 start (59) → Chapter 1 start (25)", () => {
+    const spans = buildChapters(nestedTechnicalOutline, 300);
+    expect(prevChapterStart(spans, 59)).toBe(25);
+  });
+
+  it("fallback book: page 60 in Part II → Part I start (7)", () => {
+    const s = buildChapters(flatTechnicalOutline, 130);
     expect(prevChapterStart(s, 60)).toBe(7);
   });
 });
