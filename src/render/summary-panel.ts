@@ -432,8 +432,8 @@ function injectStyles(): void {
     #ai-panel {
       width: 320px;
       flex-shrink: 0;
-      background: #16213e;
-      border-left: 1px solid #0f3460;
+      background: var(--surface);
+      border-left: 1px solid var(--border);
       overflow-y: auto;
       display: flex;
       flex-direction: column;
@@ -448,7 +448,7 @@ function injectStyles(): void {
       margin: 0;
       font-size: 0.95rem;
       font-weight: 600;
-      color: #a8d8ea;
+      color: var(--accent);
     }
     .ai-section {
       display: flex;
@@ -457,7 +457,7 @@ function injectStyles(): void {
     }
     .ai-label {
       font-size: 0.78rem;
-      color: #a0a0b0;
+      color: var(--text-muted);
       font-weight: 500;
       text-transform: uppercase;
       letter-spacing: 0.04em;
@@ -474,19 +474,21 @@ function injectStyles(): void {
     }
     .ai-radio-label {
       font-size: 0.85rem;
-      color: #d0d0e0;
+      color: var(--text);
       display: flex;
       align-items: center;
       gap: 0.35rem;
       cursor: pointer;
     }
     .ai-radio-label--disabled {
-      color: #606070;
+      color: var(--text-muted);
+      opacity: 0.4;
       cursor: not-allowed;
     }
     .ai-disabled-note {
       font-size: 0.72rem;
-      color: #707080;
+      color: var(--text-muted);
+      opacity: 0.5;
       font-style: italic;
     }
     .ai-mark-swatch {
@@ -515,12 +517,12 @@ function injectStyles(): void {
     }
     .ai-select-hint {
       font-size: 0.78rem;
-      color: #a0a0b0;
+      color: var(--text-muted);
       line-height: 1.4;
       margin-top: 0.2rem;
     }
     #ai-select-status[data-picked="true"] {
-      color: #8fb6ff;
+      color: var(--accent);
     }
     .ai-row {
       display: flex;
@@ -531,9 +533,9 @@ function injectStyles(): void {
     .ai-input {
       flex: 1;
       padding: 0.35rem 0.5rem;
-      background: #0f3460;
-      color: #e0e0e0;
-      border: 1px solid #1a5276;
+      background: var(--surface2);
+      color: var(--text);
+      border: 1px solid var(--border);
       border-radius: 4px;
       font-size: 0.85rem;
     }
@@ -544,9 +546,9 @@ function injectStyles(): void {
     }
     .ai-textarea {
       padding: 0.4rem 0.5rem;
-      background: #0f3460;
-      color: #e0e0e0;
-      border: 1px solid #1a5276;
+      background: var(--surface2);
+      color: var(--text);
+      border: 1px solid var(--border);
       border-radius: 4px;
       font-size: 0.85rem;
       resize: vertical;
@@ -554,17 +556,17 @@ function injectStyles(): void {
     }
     .ai-select {
       padding: 0.35rem 0.5rem;
-      background: #0f3460;
-      color: #e0e0e0;
-      border: 1px solid #1a5276;
+      background: var(--surface2);
+      color: var(--text);
+      border: 1px solid var(--border);
       border-radius: 4px;
       font-size: 0.85rem;
       width: 100%;
     }
     .ai-btn-primary {
       padding: 0.45rem 1rem;
-      background: #1a5276;
-      color: #e0e0e0;
+      background: var(--surface2);
+      color: var(--text);
       border: none;
       border-radius: 4px;
       cursor: pointer;
@@ -573,7 +575,7 @@ function injectStyles(): void {
       width: 100%;
     }
     .ai-btn-primary:hover:not(:disabled) {
-      background: #2471a3;
+      background: var(--border);
     }
     .ai-btn-primary:disabled {
       opacity: 0.5;
@@ -589,7 +591,7 @@ function injectStyles(): void {
     .ai-status {
       font-size: 0.8rem;
       min-height: 1.2em;
-      color: #a8d8ea;
+      color: var(--accent);
     }
     .ai-status[data-type="error"] {
       color: #e87070;
@@ -600,7 +602,7 @@ function injectStyles(): void {
     .ai-result {
       font-size: 0.875rem;
       line-height: 1.6;
-      color: #d0d0e0;
+      color: var(--text);
       white-space: pre-wrap;
       word-break: break-word;
     }

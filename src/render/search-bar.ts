@@ -407,25 +407,26 @@ function injectStyles(): void {
 
     #search-input {
       padding: 0.35rem 0.6rem;
-      background: #0f3460;
-      color: #e0e0e0;
-      border: 1px solid #1a5276;
+      background: var(--surface2);
+      color: var(--text);
+      border: 1px solid var(--border);
       border-radius: 4px;
       font-size: 0.85rem;
       width: 200px;
       font-family: inherit;
     }
     #search-input:focus {
-      outline: 2px solid #a8d8ea;
+      outline: 2px solid var(--accent);
       outline-offset: -1px;
     }
     #search-input::placeholder {
-      color: #606070;
+      color: var(--text-muted);
+      opacity: 0.5;
     }
 
     #search-count {
       font-size: 0.8rem;
-      color: #a8d8ea;
+      color: var(--accent);
       min-width: 60px;
       text-align: center;
       white-space: nowrap;
@@ -435,8 +436,8 @@ function injectStyles(): void {
     #search-next,
     #search-close {
       padding: 0.3rem 0.5rem;
-      background: #0f3460;
-      color: #e0e0e0;
+      background: var(--surface2);
+      color: var(--text);
       border: none;
       border-radius: 4px;
       cursor: pointer;
@@ -446,7 +447,7 @@ function injectStyles(): void {
     #search-prev:hover:not(:disabled),
     #search-next:hover:not(:disabled),
     #search-close:hover {
-      background: #1a5276;
+      background: var(--border);
     }
     #search-prev:disabled,
     #search-next:disabled {

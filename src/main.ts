@@ -4,6 +4,7 @@ import { initNarrationPanel } from "./render/narration-panel.js";
 import { initTocPanel } from "./render/toc-panel.js";
 import { initSearchBar } from "./render/search-bar.js";
 import { initLibrary } from "./render/library.js";
+import { initTheme } from "./render/theme.js";
 import { bookFileUrl, getPosition, setPosition, type Book } from "./core/api.js";
 
 const appEl = document.querySelector<HTMLDivElement>("#app");
@@ -25,6 +26,15 @@ if (!canvasContainer) throw new Error("Root element #canvas-container not found"
 
 const backBtn = readerColumn.querySelector<HTMLButtonElement>("#btn-library");
 if (!backBtn) throw new Error("Root element #btn-library not found");
+
+// ------------------------------------------------------------------
+// Theme system: inject the picker button into the reader header.
+// Applied before the first render so there is no flash of wrong colour.
+// ------------------------------------------------------------------
+const readerHeader = readerColumn.querySelector<HTMLElement>("header");
+if (readerHeader) {
+  initTheme(readerHeader);
+}
 
 // ------------------------------------------------------------------
 // The currently open book + debounced resume-position persistence.
