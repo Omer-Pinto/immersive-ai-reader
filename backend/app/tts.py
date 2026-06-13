@@ -151,8 +151,29 @@ _CAPTION_SILENCE_SAMPLES = 24000  # 1.0 s × 24 000 Hz
 # voice_id uses only letters/digits/underscore (no pipe); || is the separator.
 _VOICE_TAG_RE = re.compile(r"^__VOICE:([A-Za-z0-9_]+)\|\|(.+)$", re.DOTALL)
 
+# Tokenizer for _chunks_for: splits input text into labelled tokens so that
+# voice-tag boundaries are ALWAYS honoured regardless of how many tagged
+# segments appear between two pause sentinels (Issue #20).
+# The pattern captures three alternations in this priority order:
+#   group 1 — a pause sentinel (__HEADING_PAUSE__ or __CAPTION_PAUSE__)
+#   group 2+3 — a voice-tagged segment: __VOICE:<id>|| followed by text up to
+#               the next special marker (sentinel or next __VOICE: tag)
+#   group 4 — plain prose (everything else up to the next special marker)
+# We use re.DOTALL so newlines are treated as ordinary chars within prose.
+_NARR_TOKEN_RE = re.compile(
+    r"(__HEADING_PAUSE__|__CAPTION_PAUSE__)"          # group 1: silence sentinel
+    r"|__VOICE:([A-Za-z0-9_]+)\|\|((?:(?!__HEADING_PAUSE__|__CAPTION_PAUSE__|__VOICE:).)+)"  # groups 2,3: tagged
+    r"|((?:(?!__HEADING_PAUSE__|__CAPTION_PAUSE__|__VOICE:).)+)",                             # group 4: plain prose
+    re.DOTALL,
+)
+
 HEADING_VOICE = "af_bella"
 CAPTION_VOICE = "af_sky"
+# Pseudo-voice ID for code blocks (Issue #18).  When _synth_one_chunk_wav
+# encounters __VOICE:code||<text> it uses the service default voice at a
+# reduced speed so code is read slowly and intelligibly.
+CODE_PSEUDO_VOICE = "code"
+CODE_SPEED = 0.72  # ~28% slower than normal prose (1.0)
 
 # Sentence-boundary split pattern: split after . ! ? or a newline.
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?\n])\s*")
@@ -162,6 +183,34 @@ _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?\n])\s*")
 # Examples:  ". . . . . . . 47"  →  "47"   or just removed if no trailing number.
 _DOT_LEADER_RE = re.compile(r"(?:\.\s){2,}\.?")
 
+# ---------------------------------------------------------------------------
+# Issue #19 — narration text normalization regexes
+# ---------------------------------------------------------------------------
+#
+# These correct common TTS mis-reads BEFORE chunking / phonemization.
+# Applied in _normalize_for_tts(), called from _preprocess_for_tts().
+
+# (1) Numbers with thousands-separator commas: "800,000" → "800000".
+# Matches a digit, an optional comma-separated triplet sequence, so
+# "800,000" → "800000", "1,234,567" → "1234567", but "yes, 42" is untouched
+# (no comma immediately followed by exactly three digits preceded by a digit).
+_NUMBER_COMMA_RE = re.compile(r"(\d),(\d{3})")
+
+# (2) Dotted identifiers: "transformers.pipeline" → "transformers dot pipeline".
+# Matches lowercase-or-digit word, literal dot, lowercase-or-digit word, but
+# only when the dot is NOT preceded/followed by a space (so "Dr. Smith" and
+# sentence-terminal ". " are untouched).  We require at least one lowercase
+# letter on each side to avoid matching version numbers like "3.14" (those read
+# fine as decimal fractions) while still catching "module.function" patterns.
+# The substitution inserts " dot " so the two parts remain one phrase and the
+# dot is spoken rather than triggering a sentence pause.
+_DOTTED_IDENT_RE = re.compile(
+    r"(?<=[a-z\d])\.(?=[a-z])"   # lowercase/digit THEN dot THEN lowercase (no spaces)
+)
+
+# (3) Parenthetical plural: "GPU(s)" → "GPUs", "token(s)" → "tokens".
+# Matches a word boundary-adjacent "(s)" or "(S)" suffix and drops the parens.
+_PAREN_PLURAL_RE = re.compile(r"\(([sS])\)")
 
 # ---------------------------------------------------------------------------
 # Lazy-loaded tokenizer singleton (for phoneme counting during chunking)
@@ -239,24 +288,82 @@ def _phonemize(text: str, lang: str = DEFAULT_LANG) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _preprocess_for_tts(text: str) -> str:
-    """Strip visual artifacts that expand to pathologically many phonemes.
+def _normalize_for_tts(text: str) -> str:
+    """Normalize text so kokoro reads it naturally (Issue #19).
 
-    Specifically removes PDF TOC dot-leaders (".. . . . . .") which Kokoro
-    phonemizes as a long stream of stop consonants, blowing through the 509-
-    phoneme limit even for short chunks.  The resulting space is collapsed so
-    surrounding words still read naturally.
+    Applied BEFORE chunking and phonemization so every code path (streaming
+    and recording) benefits from the same corrections.
+
+    Transformations (in order):
+    1. Thousands-separator commas in numbers: ``800,000`` → ``800000``.
+       Kokoro reads ``800,000`` as "eight hundred, comma, zero zero zero";
+       stripping the comma gives "eight hundred thousand".
+    2. Dotted identifiers: ``transformers.pipeline`` → ``transformers dot pipeline``.
+       A bare dot between two lowercase words is treated as a sentence boundary
+       by the sentence splitter, inserting a long pause.  Replacing it with
+       " dot " keeps it as one phrase and names the dot explicitly.
+    3. Parenthetical plural: ``GPU(s)`` → ``GPUs``.
+       Kokoro reads the parens literally as "GEE PEE YOU … S"; stripping them
+       gives the natural plural form.
+
+    This function intentionally does NOT handle version numbers like "3.14"
+    (a digit.digit pattern is left alone — kokoro reads them as decimals).
+
+    Examples
+    --------
+    >>> _normalize_for_tts("800,000 parameters")
+    '800000 parameters'
+    >>> _normalize_for_tts("transformers.pipeline('text')")
+    'transformers dot pipeline(\\'text\\')'
+    >>> _normalize_for_tts("GPU(s) are fast")
+    'GPUs are fast'
+    """
+    # (1) Thousands-separator commas.  Apply repeatedly for multi-group numbers
+    #     like "1,234,567" (each pass removes one comma).
+    prev = None
+    while prev != text:
+        prev = text
+        text = _NUMBER_COMMA_RE.sub(r"\1\2", text)
+
+    # (2) Dotted identifiers — replace the dot with " dot ".
+    text = _DOTTED_IDENT_RE.sub(" dot ", text)
+
+    # (3) Parenthetical plural suffix — drop the parens, keep the letter.
+    text = _PAREN_PLURAL_RE.sub(r"\1", text)
+
+    return text
+
+
+def _preprocess_for_tts(text: str) -> str:
+    """Strip visual artifacts and normalize text for natural TTS reading.
+
+    Applies two passes:
+    1. ``_normalize_for_tts`` — corrects mis-read patterns (Issue #19):
+       thousands-separator commas, dotted identifiers, parenthetical plurals.
+    2. Dot-leader removal — strips PDF TOC artifacts (".. . . . . .") that
+       expand to pathologically many phonemes.
+
+    Code block text is pre-processed by ``_expand_code_symbols`` in
+    ``extraction.py`` before it is voice-tagged; this function does not need
+    to know it is handling code.
 
     Examples
     --------
     >>> _preprocess_for_tts("Chapter 1. . . . . . . 3")
     'Chapter 1. 3'
-    >>> _preprocess_for_tts("No leaders here.")
-    'No leaders here.'
+    >>> _preprocess_for_tts("800,000 tokens")
+    '800000 tokens'
+    >>> _preprocess_for_tts("transformers.pipeline")
+    'transformers dot pipeline'
+    >>> _preprocess_for_tts("GPU(s)")
+    'GPUs'
     """
+    # Normalizations first (before dot-leader removal so the leader regex
+    # doesn't accidentally match dotted identifiers).
+    cleaned = _normalize_for_tts(text)
     # Replace each dot-leader run with a single space so surrounding words
     # don't concatenate.
-    cleaned = _DOT_LEADER_RE.sub(" ", text)
+    cleaned = _DOT_LEADER_RE.sub(" ", cleaned)
     # Collapse runs of whitespace (but preserve single newlines between blocks).
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
     # Strip leading/trailing whitespace
@@ -462,6 +569,7 @@ class TTSService:
         phonemes: str,
         voice_array: np.ndarray,
         is_phonemes: bool = True,
+        speed: float = 1.0,
     ) -> np.ndarray:
         """Synthesize one chunk and return the sample array.
 
@@ -477,12 +585,16 @@ class TTSService:
             If True (default), skip Kokoro's internal phonemize() call so this
             method never touches espeak — it only runs the onnxruntime
             inference, which is the part serialized by _SYNTH_LOCK.
+        speed:
+            Kokoro speed multiplier (1.0 = normal, <1.0 = slower).  Code chunks
+            use CODE_SPEED (~0.72) so they are read slowly and intelligibly
+            (Issue #18).
         """
         kokoro = self._get_kokoro()
         samples, _sr = kokoro.create(
             phonemes,
             voice=voice_array,
-            speed=1.0,
+            speed=speed,
             lang=self._lang,
             is_phonemes=is_phonemes,
         )
@@ -519,50 +631,35 @@ class TTSService:
         extraction.py for headings and captions are split into phoneme-aware
         sub-chunks, each retaining its voice tag prefix so that
         ``_synth_one_chunk_wav`` can route to the correct kokoro voice (Issue #15).
+
+        Fix for Issue #20: the tokenizer (_NARR_TOKEN_RE) splits on BOTH
+        sentinels AND ``__VOICE:`` tag boundaries in a single pass.  Previously
+        the loop only split on sentinels, so a "before" segment between two
+        sentinels could contain multiple ``__VOICE:`` tags — the regex would
+        only strip the outermost tag and the inner tag text was passed verbatim
+        to synthesis, causing the literal string "voice af_bella …" to be spoken.
         """
         ckey = hashlib.sha256(text.encode("utf-8")).hexdigest()
         chunks = self._chunk_list_cache.get(ckey)
         if chunks is None:
-            # Tokenise the text into a flat list of raw items: either a sentinel
-            # string or a (possibly voice-tagged) prose segment.  We do a single
-            # linear pass, splitting on BOTH sentinel types.
-            _SENT_HEADING = _HEADING_PAUSE_SENTINEL
-            _SENT_CAPTION = _CAPTION_PAUSE_SENTINEL
-            _ALL_SENTINELS = (_SENT_HEADING, _SENT_CAPTION)
-
-            # Build ordered list of (item, is_sentinel) pairs.
-            raw_items: list[tuple[str, bool]] = []
-            # We split the full text on the first sentinel found, recurse on
-            # the right part — effectively a multi-pattern split preserving order.
-            remainder = text
-            while remainder:
-                # Find the earliest sentinel.
-                best_pos = len(remainder)
-                best_sent = ""
-                for sent in _ALL_SENTINELS:
-                    pos = remainder.find(sent)
-                    if pos != -1 and pos < best_pos:
-                        best_pos = pos
-                        best_sent = sent
-                if best_sent:
-                    before = remainder[:best_pos]
-                    if before:
-                        raw_items.append((before, False))
-                    raw_items.append((best_sent, True))
-                    remainder = remainder[best_pos + len(best_sent):]
-                else:
-                    raw_items.append((remainder, False))
-                    break
-
             chunks = []
-            for item, is_sentinel in raw_items:
-                if is_sentinel:
-                    chunks.append(item)
-                    continue
-                # Check for a voice tag on this segment.
-                m = _VOICE_TAG_RE.match(item.strip())
-                if m:
-                    voice_id, prose = m.group(1), m.group(2)
+
+            # Single-pass tokenisation via _NARR_TOKEN_RE.
+            # Each match is one of:
+            #   group 1 non-None → silence sentinel
+            #   group 2+3 non-None → voice-tagged segment (voice_id=g2, prose=g3)
+            #   group 4 non-None → plain prose
+            for tok in _NARR_TOKEN_RE.finditer(text):
+                g1, g2, g3, g4 = tok.group(1), tok.group(2), tok.group(3), tok.group(4)
+
+                if g1:
+                    # Silence sentinel — emit verbatim, no synthesis.
+                    chunks.append(g1)
+
+                elif g2 is not None:
+                    # Voice-tagged segment.  g3 is the prose AFTER the || .
+                    # Strip any surrounding whitespace (newlines from "\n\n" joins).
+                    prose = g3.strip()
                     cleaned = _preprocess_for_tts(prose)
                     if cleaned.strip():
                         sub = _split_into_chunks(
@@ -573,9 +670,11 @@ class TTSService:
                         # Re-attach voice tag to every sub-chunk so the voice
                         # choice is deterministic per cache entry.
                         for sc in sub:
-                            chunks.append(f"__VOICE:{voice_id}||{sc}")
-                else:
-                    cleaned = _preprocess_for_tts(item)
+                            chunks.append(f"__VOICE:{g2}||{sc}")
+
+                elif g4:
+                    # Plain prose.
+                    cleaned = _preprocess_for_tts(g4)
                     if cleaned.strip():
                         sub = _split_into_chunks(
                             cleaned,
@@ -622,18 +721,27 @@ class TTSService:
             sf.write(buf, np.zeros(_CAPTION_SILENCE_SAMPLES, dtype=np.float32), 24000, format="WAV")
             return buf.getvalue()
 
-        # Resolve per-segment voice and actual prose text.
+        # Resolve per-segment voice, speed, and actual prose text.
         # chunk_text may be "__VOICE:<voice_id>||<prose>" or plain prose.
+        # Special case: CODE_PSEUDO_VOICE ("code") → default voice at CODE_SPEED
+        # so code blocks are synthesized slowly and intelligibly (Issue #18).
         m = _VOICE_TAG_RE.match(chunk_text)
         if m:
             voice_id = m.group(1)
             prose = m.group(2)
+            if voice_id == CODE_PSEUDO_VOICE:
+                # Code blocks: use the service default voice at reduced speed.
+                voice_id = self._voice
+                speed = CODE_SPEED
+            else:
+                speed = 1.0
         else:
             voice_id = self._voice
             prose = chunk_text
+            speed = 1.0
 
         # Cache key includes the full chunk_text (with voice tag if present) so
-        # heading/caption chunks are cached separately from body chunks.
+        # heading/caption/code chunks are cached separately from body chunks.
         key = hashlib.sha256(
             f"{chunk_text}||{self._lang}".encode("utf-8")
         ).hexdigest()
@@ -653,7 +761,7 @@ class TTSService:
                 return path.read_bytes()
             kokoro = self._get_kokoro()
             voice_array: np.ndarray = kokoro.get_voice_style(voice_id)
-            samples = self._synth_chunk(phonemes, voice_array)
+            samples = self._synth_chunk(phonemes, voice_array, speed=speed)
 
         buf = io.BytesIO()
         sf.write(buf, samples, 24000, format="WAV")  # Kokoro's fixed 24 kHz

@@ -8,11 +8,15 @@
  *   - Derive the current Position from which page is most in view
  *   - Wire up prev/next buttons, go-to-page input, and the page indicator
  *   - Hide the empty state once a Document is loaded (Bug 2 fix)
+ *   - Render a PDF.js AnnotationLayer per page (Issue #17): internal links
+ *     navigate via goToPage; external URLs open in a new tab. The layer sits
+ *     above the text layer (z-index 4) so links are clickable without
+ *     interfering with text selection.
  *
  * The Reader core stays DOM-free and fully unit-testable.
  */
 import { createReader, type Reader } from "../core/reader.js";
-import { TextLayer } from "pdfjs-dist";
+import { TextLayer, AnnotationLayer } from "pdfjs-dist";
 import type { PDFPageProxy, PDFDocumentProxy } from "pdfjs-dist";
 import {
   buildChapters,
@@ -39,6 +43,136 @@ const SCALE = 1.5;
  * 2× this margin have their canvas discarded to cap memory.
  */
 const RENDER_MARGIN_PX = 600;
+
+// ------------------------------------------------------------------
+// Minimal link-service implementation for the AnnotationLayer (Issue #17)
+// ------------------------------------------------------------------
+
+/**
+ * The subset of PDFLinkService that AnnotationLayer calls on links.
+ * We implement only what's needed; all other methods are no-ops.
+ *
+ * Internal links:  goToDestination → resolves dest → page number → goToPage.
+ * External links:  addLinkAttributes sets href + target=_blank + rel.
+ */
+export class ReaderLinkService {
+  /** The PDF document — must be set before the first AnnotationLayer render. */
+  pdfDocument: PDFDocumentProxy | null = null;
+
+  /**
+   * The page-navigation authority injected once a document is open.
+   * Before a document loads this is a no-op.
+   */
+  private _goToPage: (n: number) => void = () => {
+    /* no-op until a document is open */
+  };
+
+  /** Wire in the renderer's publicGoToPage after a document opens. */
+  setGoToPage(fn: (n: number) => void): void {
+    this._goToPage = fn;
+  }
+
+  // ----------------------------------------------------------------
+  // Methods called by AnnotationLayer / LinkAnnotationElement
+  // ----------------------------------------------------------------
+
+  /**
+   * Resolve a PDF destination (named string OR inline array) to a 1-based
+   * page number and call the renderer's goToPage.
+   *
+   * Destination formats (from the PDF spec / pdfjs internals):
+   *   - string  → named destination; call pdf.getDestination(name) to get array
+   *   - Array   → [pageRef, {name:'XYZ'|…}, x, y, zoom?]
+   *               where pageRef is a RefProxy {num, gen}
+   */
+  async goToDestination(dest: string | unknown[]): Promise<void> {
+    if (!this.pdfDocument) return;
+
+    let destArray: unknown[] | null = null;
+
+    if (typeof dest === "string") {
+      // Named destination
+      destArray = await this.pdfDocument.getDestination(dest);
+    } else if (Array.isArray(dest)) {
+      destArray = dest;
+    }
+
+    if (!destArray || destArray.length === 0) return;
+
+    // destArray[0] is either a page number (integer) or a RefProxy {num, gen}.
+    const first = destArray[0];
+    let pageIndex: number | null = null;
+
+    if (typeof first === "number") {
+      // Direct 0-based page index
+      pageIndex = first;
+    } else if (first !== null && typeof first === "object" && "num" in first) {
+      // pdfjs RefProxy — resolve via getPageIndex (returns 0-based index)
+      try {
+        pageIndex = await this.pdfDocument.getPageIndex(
+          first as { num: number; gen: number }
+        );
+      } catch {
+        return; // unresolvable ref — ignore
+      }
+    }
+
+    if (pageIndex === null) return;
+    // Convert 0-based index → 1-based page number
+    this._goToPage(pageIndex + 1);
+  }
+
+  /**
+   * Attach href / target / rel attributes for an external URL link.
+   * Always opens in a new tab (safe default for a reading app).
+   */
+  addLinkAttributes(
+    link: HTMLAnchorElement,
+    url: string,
+    newWindow?: boolean
+  ): void {
+    link.href = url;
+    // newWindow is often undefined in PDFs — default to new tab for external.
+    if (newWindow !== false) {
+      link.target = "_blank";
+    }
+    link.rel = "noopener noreferrer";
+  }
+
+  /** Stub: return a no-op href so internal link <a> elements have a valid href. */
+  getDestinationHash(_dest: string | unknown[]): string {
+    return "#";
+  }
+
+  /** Stub: anchor hrefs for named-action links. */
+  getAnchorUrl(_anchor: string): string {
+    return "#";
+  }
+
+  /** Stub: named actions (e.g. "NextPage") — not wired in this minimal impl. */
+  executeNamedAction(_action: string): void {
+    /* no-op */
+  }
+
+  /** Stub: OCG state toggles — not used. */
+  executeSetOCGState(_action: unknown): void {
+    /* no-op */
+  }
+
+  /** Stubs for PDFLinkService interface completeness. */
+  get externalLinkEnabled(): boolean {
+    return true;
+  }
+  get externalLinkTarget(): number {
+    return 2; // BLANK
+  }
+  get externalLinkRel(): string {
+    return "noopener noreferrer";
+  }
+  get eventBus(): undefined {
+    return undefined;
+  }
+}
 
 // ------------------------------------------------------------------
 // Bootstrap
@@ -169,6 +303,9 @@ export async function initReader(
   // Chapter spans (Issue #12) — populated via setOutline() after openBytes.
   let chapters: ChapterSpan[] = [];
 
+  // Link service shared across all page annotation layers (Issue #17).
+  const linkService = new ReaderLinkService();
+
   // ------------------------------------------------------------------
   // Per-page slot state
   // ------------------------------------------------------------------
@@ -182,6 +319,11 @@ export async function initReader(
     canvas: HTMLCanvasElement | null;
     /** Selectable text layer (transparent spans over the canvas), when rendered */
     textLayerDiv: HTMLElement | null;
+    /**
+     * PDF annotation layer (links, etc.) rendered above the text layer.
+     * Present only when the page is rendered (Issue #17).
+     */
+    annotationLayerDiv: HTMLElement | null;
     /** True while a render task is running (prevents double-render) */
     rendering: boolean;
     /** The resolved viewport width at SCALE, set after first getPage call */
@@ -219,6 +361,8 @@ export async function initReader(
             slot.canvas = null;
             slot.textLayerDiv?.remove();
             slot.textLayerDiv = null;
+            slot.annotationLayerDiv?.remove();
+            slot.annotationLayerDiv = null;
             slot.rendering = false;
           }
         }
@@ -306,6 +450,50 @@ export async function initReader(
         // A failed text layer must never break page rendering — selection is
         // a nice-to-have; the canvas (reading) is the contract.
       }
+
+      // ----------------------------------------------------------------
+      // Annotation layer (Issue #17) — renders clickable links ABOVE the
+      // text layer. Internal link clicks call goToPage; external URLs open
+      // in a new tab. Failure here must never break canvas rendering.
+      // ----------------------------------------------------------------
+      try {
+        const annotations = await pdfPage.getAnnotations();
+        if (annotations.length > 0) {
+          const annotationLayerDiv = document.createElement("div");
+          annotationLayerDiv.className = "annotationLayer";
+
+          const annotationLayer = new AnnotationLayer({
+            div: annotationLayerDiv as HTMLDivElement,
+            page: pdfPage,
+            viewport: viewport.clone({ dontFlip: true }),
+            linkService: linkService as unknown as import("pdfjs-dist/types/web/pdf_link_service.js").PDFLinkService,
+            // Optional fields we don't use — pass null/undefined so pdfjs
+            // can safely skip scripting, accessibility, and form logic.
+            accessibilityManager: null,
+            annotationCanvasMap: null,
+            annotationEditorUIManager: null,
+            structTreeLayer: null,
+            commentManager: null,
+            annotationStorage: null,
+          });
+
+          await annotationLayer.render({
+            viewport: viewport.clone({ dontFlip: true }),
+            div: annotationLayerDiv as HTMLDivElement,
+            annotations,
+            page: pdfPage,
+            linkService: linkService as unknown as import("pdfjs-dist/types/web/pdf_link_service.js").PDFLinkService,
+            renderForms: false,
+            enableScripting: false,
+            hasJSActions: false,
+          });
+
+          slot.el.appendChild(annotationLayerDiv);
+          slot.annotationLayerDiv = annotationLayerDiv;
+        }
+      } catch {
+        // Annotation layer failures are non-fatal.
+      }
     } finally {
       slot.rendering = false;
     }
@@ -343,6 +531,7 @@ export async function initReader(
         el,
         canvas: null,
         textLayerDiv: null,
+        annotationLayerDiv: null,
         rendering: false,
         renderedWidth: null,
         renderedHeight: null,
@@ -498,6 +687,10 @@ export async function initReader(
     safePageInput.max = String(result.numPages);
     updateUI();
 
+    // Wire the link service to the newly opened PDF document so that
+    // internal-destination links can resolve page refs (Issue #17).
+    linkService.pdfDocument = reader.pdfDocument;
+
     // Build the scroll layout (creates placeholders for all pages)
     await buildScrollLayout(result.numPages);
 
@@ -538,6 +731,10 @@ export async function initReader(
     // marks unless we've jumped INTO the marked range (e.g. summary start page).
     maybeClearMarks(reader.position.page);
   }
+
+  // Wire the link service's internal-navigation callback once publicGoToPage
+  // is defined (Issue #17).
+  linkService.setGoToPage(publicGoToPage);
 
   // ------------------------------------------------------------------
   // Native text selection (browser highlight over the text layer) +
@@ -774,6 +971,38 @@ function injectOverlayStyles(): void {
     }
     .textLayer.selecting .endOfContent { top: 0; }
     .textLayer ::selection { background: rgba(80, 140, 240, 0.45); }
+
+    /* --- Annotation layer (Issue #17): clickable links over text layer --- */
+    /* z-index 4 puts it above the text layer (z-index 3). The container and
+       all section elements are pointer-events: none so text selection drags
+       pass through freely. Only the inner <a> elements intercept clicks.
+       This matches pdfjs's own viewer approach: links are clickable, but
+       text selection via drag still works everywhere on the page. */
+    .annotationLayer {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      z-index: 4;
+      pointer-events: none;
+    }
+    /* pdfjs renders link <section> inside .annotationLayer. */
+    .annotationLayer section {
+      position: absolute;
+      pointer-events: none;
+    }
+    /* The clickable <a> inside each link annotation intercepts single clicks. */
+    .annotationLayer .linkAnnotation > a {
+      position: absolute;
+      inset: 0;
+      pointer-events: auto;
+      /* Subtle visual cue — keeps links discoverable without obscuring text. */
+      border-radius: 2px;
+      cursor: pointer;
+    }
+    .annotationLayer .linkAnnotation > a:hover {
+      background: rgba(80, 140, 240, 0.15);
+      outline: 1px solid rgba(80, 140, 240, 0.4);
+    }
 
     /* Blue: persistent mirror of the text the reader picked (survives the
        native ::selection being cleared when focus leaves the page). */

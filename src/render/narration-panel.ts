@@ -132,21 +132,12 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
   let waitingForChunk: number | null = null;
   let autoPlay = true;
   let pendingSeekOffset: number | null = null;
-  // When seeking to a chunk that isn't probed yet, store the target chunk index
-  // so probeChunk can trigger the seek when it becomes ready.
-  let pendingSeekChunk: number | null = null;
   // Incremented on every page load / stop; stale async probe callbacks bail.
   let loadToken = 0;
   // Scrubbing: while the user drags the seek bar, timeupdate must not yank the
   // thumb back; the real seek is committed on pointer release.
   let scrubbing = false;
   let scrubValue = 0;
-  // Seeking ahead to a not-yet-ready chunk: suppress timeupdate from the old
-  // chunk overwriting the committed position while we wait for the probe.
-  let seekingAhead = false;
-  // True between audio.currentTime assignment and the 'seeked' event: suppress
-  // timeupdate from firing before the browser applies the seek.
-  let seekingInChunk = false;
 
   // ------------------------------------------------------------------
   // UI sync
@@ -332,16 +323,6 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
       if (waitingForChunk === i) {
         waitingForChunk = null;
         playChunk(i, true);
-      } else if (pendingSeekChunk === i) {
-        // A seek was requested for this chunk while it was still loading.
-        pendingSeekChunk = null;
-        seekingAhead = false;
-        const offset = pendingSeekOffset ?? 0;
-        pendingSeekOffset = null;
-        const wantPlay = status === "playing" || status === "generating";
-        playChunk(i, wantPlay);
-        // pendingSeekOffset is read in canplay; re-set it so canplay applies it.
-        pendingSeekOffset = offset;
       }
       probeChunk(page, i + 1, token);
     };
@@ -369,9 +350,6 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     currentChunk = 0;
     waitingForChunk = null;
     pendingSeekOffset = null;
-    pendingSeekChunk = null;
-    seekingAhead = false;
-    seekingInChunk = false;
     autoPlay = auto;
 
     audio.pause();
@@ -433,7 +411,6 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     // load() (called by playChunk) reset playbackRate to 1; restore the user's choice.
     audio.playbackRate = playbackRate;
     if (pendingSeekOffset != null) {
-      seekingInChunk = true; // suppress timeupdate until seeked fires
       audio.currentTime = Math.min(
         pendingSeekOffset,
         isFinite(audio.duration) ? audio.duration : pendingSeekOffset
@@ -449,15 +426,8 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
   });
 
   audio.addEventListener("timeupdate", () => {
-    if (scrubbing) return;       // don't fight a drag
-    if (seekingAhead) return;    // don't revert committed seek while probe is in flight
-    if (seekingInChunk) return;  // don't revert before browser applies currentTime seek
+    if (scrubbing) return; // don't fight a drag
     setElapsed(cumulativeBefore(currentChunk) + audio.currentTime);
-  });
-
-  // Clear seekingInChunk once the browser has applied the currentTime change.
-  audio.addEventListener("seeked", () => {
-    seekingInChunk = false;
   });
 
   audio.addEventListener("ended", () => {
@@ -545,61 +515,31 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     // otherwise scrubbing out of the parked state leaves the bar frozen.
     const wantPlay = status === "playing" || status === "generating";
     if (c === currentChunk) {
-      // Clear any pending ahead-seek since we've committed to the current chunk.
-      seekingAhead = false;
-      pendingSeekChunk = null;
-      // If the audio element has loaded (has metadata), seek directly.
-      // If it's still loading (readyState < HAVE_METADATA), stash the offset
-      // as a pendingSeekOffset so the canplay handler applies it on load.
-      if (audio.readyState >= HTMLMediaElement.HAVE_METADATA) {
-        seekingInChunk = true; // suppress timeupdate until 'seeked' fires
-        audio.currentTime = offset;
-        pendingSeekOffset = null;
-      } else {
-        pendingSeekOffset = offset;
-      }
+      audio.currentTime = offset;
       if (wantPlay && audio.paused) audio.play().then(() => setStatus("playing")).catch(() => {});
     } else if (chunks[c]?.ready) {
       pendingSeekOffset = offset;
       playChunk(c, wantPlay);
     } else {
-      // Chunk not synthesized yet — park the seek; probeChunk will apply it
-      // once the chunk's metadata loads.  Still update the seek bar so that
-      // a second rapid press reads the correct position and accumulates.
-      // Raise seekingAhead so timeupdate from the old chunk doesn't revert
-      // the committed position while we wait.
-      pendingSeekChunk = c;
-      pendingSeekOffset = offset;
-      seekingAhead = true;
+      return; // chunk not synthesized yet — ignore (genuine race only)
     }
     setElapsed(target);
   }
 
-  // Relative seek: move currentTime by delta seconds, clamped to [0, loaded].
-  //
-  // Source of truth for current position: `seek.value` (the bar's last committed
-  // value), NOT `audio.currentTime`.  After a cross-chunk seek, `playChunk`
-  // calls `audio.load()` which resets `currentTime` to 0 before `canplay` fires;
-  // if a second button press reads `currentTime` at that moment it sees 0 and
-  // the two presses produce the same target.  `seek.value` is updated
-  // synchronously by `setElapsed()` on every committed seek.
-  //
-  // Upper-clamp fix: chunk durations are populated asynchronously by probeChunk.
-  // Before any probe completes, `totalLoaded = 0` — so clamping to `totalLoaded`
-  // collapses every seek to 0.  We therefore only apply the upper clamp when at
-  // least one duration is known (totalLoaded > 0); otherwise we pass the raw
-  // target to seekTo, which clamps against `audio.duration` internally.
+  // Relative seek: move the playhead by `delta` seconds from the current
+  // position, clamped to [0, total loaded].  Deliberately simple/best-effort —
+  // reliable seeking across the streamed per-chunk audio files is its own effort
+  // (Web Audio timeline rewrite, see open_issues.md #32).
   function relativeSeek(delta: number): void {
     if (status === "idle") return;
-    // Committed position: either the scrub-in-progress value or the seek bar.
-    const currentPos = scrubbing ? scrubValue : parseFloat(seek.value);
+    const currentPos = scrubbing
+      ? scrubValue
+      : cumulativeBefore(currentChunk) + audio.currentTime;
     let totalLoaded = 0;
     for (const c of chunks) totalLoaded += c?.duration || 0;
-    const rawTarget = currentPos + delta;
-    const newTarget = totalLoaded > 0
-      ? Math.max(0, Math.min(totalLoaded, rawTarget))
-      : Math.max(0, rawTarget);
-    seekTo(newTarget);
+    const raw = currentPos + delta;
+    const target = totalLoaded > 0 ? Math.max(0, Math.min(totalLoaded, raw)) : Math.max(0, raw);
+    seekTo(target);
   }
 
   bar.querySelectorAll<HTMLButtonElement>(".narrate-seek-rel").forEach((btn) => {
@@ -759,8 +699,8 @@ function injectStyles(): void {
       font-size: 0.85rem;
     }
     .narrate-btn:hover:not(:disabled) { background: var(--border); }
-    .narrate-btn--primary { background: var(--accent2); }
-    .narrate-btn--primary:hover:not(:disabled) { background: var(--accent2-hover); }
+    .narrate-btn--primary { background: var(--accent2); color: var(--accent2-text, #111111); }
+    .narrate-btn--primary:hover:not(:disabled) { background: var(--accent2-hover); color: var(--accent2-text, #111111); }
     .narrate-btn:disabled { opacity: 0.45; cursor: not-allowed; }
     .narrate-field {
       display: flex;
