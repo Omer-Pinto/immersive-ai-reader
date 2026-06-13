@@ -6,13 +6,18 @@ Non-negotiable (from CLAUDE.md):
   - Strip running headers/footers and page-number lines.
   - Rejoin hyphenation (ASCII '-' and Unicode U+2010).
   - Include figure/table caption text in the spoken stream (Issue #9).
-  - Exclude code blocks from the spoken stream.
+  - Include code blocks in the spoken stream, slowly and with symbol expansion
+    (Issue #18).  Code is tagged __VOICE:code||<expanded> so tts.py synthesizes
+    it at CODE_SPEED (0.72×) using the default voice.
 
 Implementation:
   - Use PyMuPDF page.get_text('dict') to access font metadata.
   - Code blocks: any text span whose font name starts with a monospace/code
     font prefix (UbuntuMono, CourierNew, Courier, Consolas, Inconsolata,
     LiberationMono, DejaVuSansMono, Menlo, Monaco, etc.).
+    Code blocks are now INCLUDED in narration (Issue #18) rather than skipped.
+    Before tagging they pass through _expand_code_symbols() so operators are
+    named and function calls are spoken naturally.
   - Running footer/header: blocks using 'MyriadPro-SemiboldCond' at ≤9pt
     (the O'Reilly book style for this PDF).  Generalised: any block where
     ALL spans use a footer/display font AND are at a small size (≤9.5pt).
@@ -54,6 +59,83 @@ _CAPTION_PAUSE_SENTINEL = "__CAPTION_PAUSE__"   # ~1.0 s gap around a caption
 # tts.py synthesizes these sub-chunks with the indicated kokoro voice.
 _HEADING_VOICE = "af_bella"   # clear/authoritative — used for heading text
 _CAPTION_VOICE = "af_sky"     # lighter — used for figure/table caption text
+# Pseudo-voice for code blocks (Issue #18): tts.py maps this to the default
+# voice at CODE_SPEED (0.72×) so code is read slowly and intelligibly.
+_CODE_VOICE = "code"
+
+# ---------------------------------------------------------------------------
+# Code symbol expansion (Issue #18)
+# ---------------------------------------------------------------------------
+# Expands operators and function-call syntax into spoken English BEFORE TTS,
+# so code is intelligible by ear.  Applied to code block text in
+# extract_narration_text() before the __VOICE:code|| tag is prepended.
+
+# Order matters: multi-char operators must come before their single-char parts.
+_CODE_SYMBOL_SUBS: tuple[tuple[str, str], ...] = (
+    ("!=",  " not equal "),
+    ("==",  " equals equals "),
+    ("<=",  " less than or equal "),
+    (">=",  " greater than or equal "),
+    ("->",  " arrow "),
+    ("**",  " to the power of "),
+    ("//",  " floor divide "),
+    ("=",   " equals "),
+    ("+",   " plus "),
+    ("-",   " minus "),
+    ("*",   " times "),
+    ("/",   " divided by "),
+    ("%",   " modulo "),
+    ("<",   " less than "),
+    (">",   " greater than "),
+    ("&",   " and "),
+    ("|",   " or "),
+    ("^",   " xor "),
+    ("~",   " not "),
+    (":",   ", "),
+    ("[",   " open bracket "),
+    ("]",   " close bracket "),
+    ("{",   " open brace "),
+    ("}",   " close brace "),
+    ("#",   " comment: "),
+)
+
+# Matches a function-call: identifier followed by parenthesized argument list.
+_FUNC_CALL_RE = re.compile(r"([A-Za-z_]\w*)\s*\(([^)]*)\)")
+
+
+def _expand_code_symbols(text: str) -> str:
+    """Expand code operators and syntax into spoken English (Issue #18).
+
+    Steps (in order):
+    1. Rewrite function calls ``name(args)`` → ``name of args``.
+    2. Replace operator symbols with spoken names.
+    3. Collapse excess spaces introduced by substitutions.
+
+    Examples
+    --------
+    >>> _expand_code_symbols("x = 1")
+    'x  equals  1'
+    >>> _expand_code_symbols("f(a, b)")
+    'f of a, b'
+    >>> _expand_code_symbols("x != y")
+    'x  not equal  y'
+    """
+    # Step 1: function-call rewrite (must happen before paren substitution).
+    def _rewrite_call(m: re.Match) -> str:
+        func_name = m.group(1)
+        args = m.group(2).strip()
+        return f"{func_name} of {args}" if args else f"{func_name} of nothing"
+
+    text = _FUNC_CALL_RE.sub(_rewrite_call, text)
+
+    # Step 2: symbol → spoken-word substitutions.
+    for symbol, spoken in _CODE_SYMBOL_SUBS:
+        text = text.replace(symbol, spoken)
+
+    # Step 3: collapse runs of 3+ spaces (at most 2 spaces between words).
+    text = re.sub(r" {3,}", "  ", text)
+
+    return text
 
 # ---------------------------------------------------------------------------
 # Font classification helpers
@@ -338,7 +420,9 @@ def extract_narration_text(
 
     Processing pipeline per page:
       1. Extract blocks via get_text('dict') for font metadata.
-      2. Skip code blocks (monospace font).
+      2. Code blocks (monospace font): INCLUDED in narration (Issue #18).
+         Text is symbol-expanded via _expand_code_symbols() then voice-tagged
+         as __VOICE:code|| so tts.py synthesizes it slowly at CODE_SPEED (0.72×).
       3. Skip footer/header blocks (small display font, ≤9.5pt).
       4. Skip footnote blocks (very small body font).
       5. Figure/table caption blocks ARE now included in reading order (Issue #9).
@@ -366,21 +450,9 @@ def extract_narration_text(
                 if block.get("type") != 0:
                     # Skip image blocks (type 1)
                     continue
-                if _block_is_code(block):
-                    continue
-                if _block_is_footer_or_header(block):
-                    continue
-                if _block_is_footnote(block):
-                    continue
-                # Note: _block_is_caption is no longer skipped — caption text
-                # is included in the narration stream (Issue #9).
 
-                # Collect all text from this block, inserting a newline between
-                # lines so that hyphen-rejoin and plain-line-break normalisation
-                # can distinguish within-line span boundaries (no separator
-                # needed — PyMuPDF already includes surrounding spaces in span
-                # text) from line-to-line boundaries (need either hyphen-drop or
-                # a space).
+                # Collect all text from this block early — needed by both code
+                # and non-code paths.
                 line_texts = [
                     "".join(span["text"] for span in line.get("spans", []))
                     for line in block.get("lines", [])
@@ -388,6 +460,23 @@ def extract_narration_text(
                 block_text = "\n".join(line_texts)
                 if not block_text.strip():
                     continue
+
+                # Code blocks MUST be checked BEFORE footer/footnote heuristics
+                # because in many books (e.g. O'Reilly with UbuntuMono at 8.5pt)
+                # code font size falls below the footer/footnote threshold (≤9.5pt).
+                # Issue #18: include code blocks, tagged for slow synthesis.
+                if _block_is_code(block):
+                    expanded = _expand_code_symbols(block_text)
+                    if expanded.strip():
+                        chunks.append(f"__VOICE:{_CODE_VOICE}||{expanded}")
+                    continue
+
+                if _block_is_footer_or_header(block):
+                    continue
+                if _block_is_footnote(block):
+                    continue
+                # Note: _block_is_caption is no longer skipped — caption text
+                # is included in the narration stream (Issue #9).
 
                 # Heading blocks: announce with "Title. " prefix, voice-tag for
                 # af_bella, emit as their own sentence-terminated paragraph, then

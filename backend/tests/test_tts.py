@@ -317,3 +317,143 @@ def test_synthesize_with_caption_pause_produces_more_audio(tmp_path: Path) -> No
     assert extra >= 2 * _CAPTION_SILENCE_SAMPLES - 4 * _SILENCE_SAMPLES, (
         f"Expected extra samples >= {2 * _CAPTION_SILENCE_SAMPLES - 4 * _SILENCE_SAMPLES}, got {extra}"
     )
+
+
+# ---------------------------------------------------------------------------
+# Issue #20 — voice tag reliably parsed/stripped for ALL headings
+# ---------------------------------------------------------------------------
+
+
+def test_no_chunk_contains_literal_voice_tag_single_heading(tmp_path: Path) -> None:
+    """A single voice-tagged heading never leaks the __VOICE: marker into prose chunks.
+
+    This is the baseline case that previously worked for captions but was
+    unreliable for headings that are split by the 'Title.' sentence boundary.
+    """
+    svc = _make_tts(tmp_path)
+    heading_tagged = f"__VOICE:{HEADING_VOICE}||Title. What Is Language AI?"
+    text = f"{heading_tagged}\n\n{_HEADING_PAUSE_SENTINEL}\n\nBody sentence here."
+    chunks = svc._chunks_for(text)
+
+    # (a) No chunk text contains the literal marker strings.
+    for chunk in chunks:
+        assert "VOICE" not in chunk or chunk.startswith("__VOICE:"), (
+            f"Chunk contains spurious 'VOICE' text: {chunk!r}"
+        )
+        # The || separator must only appear at the start of a well-formed tag.
+        if "||" in chunk:
+            assert chunk.startswith("__VOICE:"), (
+                f"Chunk has '||' but no valid voice-tag prefix: {chunk!r}"
+            )
+
+    # (b) The heading chunk(s) use the heading voice, not the default.
+    heading_chunks = [c for c in chunks if c.startswith(f"__VOICE:{HEADING_VOICE}||")]
+    assert heading_chunks, f"No heading-voice chunks found; got: {chunks}"
+
+    # (c) None of the synthesized-text portions contain literal tag text.
+    for chunk in chunks:
+        m = _VOICE_TAG_RE.match(chunk)
+        prose = m.group(2) if m else chunk
+        assert "__VOICE:" not in prose, (
+            f"Literal __VOICE: tag leaked into synth prose: {prose!r}"
+        )
+        assert "af_bella" not in prose, (
+            f"Literal voice name leaked into synth prose: {prose!r}"
+        )
+        assert "||" not in prose, (
+            f"Literal '||' separator leaked into synth prose: {prose!r}"
+        )
+
+
+def test_no_chunk_contains_literal_voice_tag_two_consecutive_headings(tmp_path: Path) -> None:
+    """Two consecutive voice-tagged headings (no sentinel between them) never
+    leak the second __VOICE: marker into the first heading's prose.
+
+    This is the exact scenario that caused Issue #20: the old code treated
+    both headings as a single 'before' segment between two sentinels; the
+    regex matched only the outer tag and the inner tag literal was synthesized.
+    """
+    svc = _make_tts(tmp_path)
+    # Two headings back-to-back, then a sentinel, then body text.
+    text = (
+        f"__VOICE:{HEADING_VOICE}||Title. Chapter 1.\n\n"
+        f"__VOICE:{HEADING_VOICE}||Title. Section 1.1.\n\n"
+        f"{_HEADING_PAUSE_SENTINEL}\n\n"
+        "Body text follows here."
+    )
+    chunks = svc._chunks_for(text)
+
+    for chunk in chunks:
+        m = _VOICE_TAG_RE.match(chunk)
+        prose = m.group(2) if m else chunk
+        assert "__VOICE:" not in prose, (
+            f"Literal __VOICE: tag leaked into synth prose: {prose!r}"
+        )
+        assert "af_bella" not in prose, (
+            f"Literal voice name leaked into synth prose: {prose!r}"
+        )
+        assert "||" not in prose, (
+            f"Literal '||' separator leaked into synth prose: {prose!r}"
+        )
+
+    # Both headings should produce chunks with the heading voice tag.
+    heading_chunks = [c for c in chunks if c.startswith(f"__VOICE:{HEADING_VOICE}||")]
+    assert len(heading_chunks) >= 2, (
+        f"Expected >= 2 heading-voice chunks; got {heading_chunks}"
+    )
+
+
+def test_heading_voice_tag_stripped_before_synthesis(tmp_path: Path) -> None:
+    """_synth_one_chunk_wav receives clean prose (no tag) and correct voice for headings.
+
+    Monkeypatches _phonemize and the kokoro inference so we can inspect what
+    text and voice were actually passed to synthesis.
+    """
+    import app.tts as tts_module
+
+    svc = _make_tts(tmp_path)
+    synth_calls: list[tuple[str, str]] = []  # (prose_or_phonemes, voice_id)
+
+    original_phonemize = tts_module._phonemize
+
+    def _capture_phonemize(text: str, lang: str = tts_module.DEFAULT_LANG) -> str:
+        return text  # pass through; we inspect the text argument
+
+    def _fake_synth_chunk(phonemes: str, voice_array, is_phonemes: bool = True) -> "np.ndarray":
+        import numpy as np
+        # Record what was passed to synthesis.
+        # voice_array is a string here (monkeypatched get_voice_style returns the id).
+        synth_calls.append((phonemes, str(voice_array)))
+        return np.zeros(100, dtype=np.float32)
+
+    tagged_chunk = f"__VOICE:{HEADING_VOICE}||Title. Deep Learning Basics."
+
+    with patch.object(tts_module, "_phonemize", side_effect=_capture_phonemize):
+        with patch.object(svc, "_get_kokoro") as mock_kokoro:
+            mock_model = MagicMock()
+            mock_model.get_voice_style.side_effect = lambda vid: vid  # return voice_id as-is
+            mock_model.create.side_effect = lambda ph, voice, speed, lang, is_phonemes: (
+                __import__("numpy").zeros(100, dtype=__import__("numpy").float32), 24000
+            )
+            mock_kokoro.return_value = mock_model
+
+            svc._synth_one_chunk_wav(tagged_chunk)
+
+    # The text fed to synthesis must NOT contain the tag markers.
+    assert mock_model.create.called, "kokoro.create was not called"
+    call_args = mock_model.create.call_args
+    phonemes_arg = call_args[0][0] if call_args[0] else call_args[1].get("text", "")
+    assert "__VOICE:" not in phonemes_arg, (
+        f"Tag leaked into synthesis input: {phonemes_arg!r}"
+    )
+    assert "af_bella" not in phonemes_arg, (
+        f"Voice name leaked into synthesis input: {phonemes_arg!r}"
+    )
+    assert "||" not in phonemes_arg, (
+        f"'||' separator leaked into synthesis input: {phonemes_arg!r}"
+    )
+    # The voice passed to kokoro must be the heading voice, not the default.
+    voice_arg = call_args[1].get("voice") if call_args[1] else call_args[0][1]
+    assert voice_arg == HEADING_VOICE, (
+        f"Expected heading voice {HEADING_VOICE!r}, got {voice_arg!r}"
+    )
