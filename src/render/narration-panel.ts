@@ -14,8 +14,9 @@
  * pages are 0-based; the reader is 1-based — this module owns the ±1 mapping.
  */
 import type { Reader } from "../core/reader.js";
-import type { Section } from "../core/api.js";
-import { getNarrationPlan, pageChunkUrl, recordNarration, getSections } from "../core/api.js";
+import { getNarrationPlan, pageChunkUrl, recordNarration } from "../core/api.js";
+import { buildChapters, chapterForPage, type ChapterSpan } from "../core/chapters.js";
+import type { OutlineNode } from "../core/outline.js";
 
 // ------------------------------------------------------------------
 // Types
@@ -45,6 +46,18 @@ export interface NarrationPanelController {
   setBook(bookId: number, pageCount: number): void;
   /** Stop playback and unbind (e.g. when returning to the Library). */
   reset(): void;
+  /**
+   * Notify the panel that the reader has moved to a new page (1-based).
+   * Updates the record range defaults and chapter-nav state.
+   * Must be called from main.ts onPositionChange.
+   */
+  onPageChange(page: number): void;
+  /**
+   * Supply the parsed outline so the panel can derive chapter spans for the
+   * "Entire chapter" / "Rest of chapter" record modes and expose chapter-nav
+   * info to external callers.  Call after a new document is opened.
+   */
+  setOutline(outline: OutlineNode[]): void;
 }
 
 type Status = "idle" | "generating" | "playing" | "paused" | "error";
@@ -102,9 +115,10 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
   // ---- Bound book ----
   let bookId: number | null = null;
   let pageCount = 0;
-  // ---- Section cache for Record chapter modes ----
-  let cachedSections: Section[] = [];
-  let sectionsFetchedForBook: number | null = null;
+  // ---- Chapter spans (derived from outline) for record chapter modes ----
+  let chapters: ChapterSpan[] = [];
+  // ---- Live reader page (1-based); updated via onPageChange ----
+  let currentReaderPage = 1;
 
   // ---- Narration state ----
   let status: Status = "idle";
@@ -118,12 +132,21 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
   let waitingForChunk: number | null = null;
   let autoPlay = true;
   let pendingSeekOffset: number | null = null;
+  // When seeking to a chunk that isn't probed yet, store the target chunk index
+  // so probeChunk can trigger the seek when it becomes ready.
+  let pendingSeekChunk: number | null = null;
   // Incremented on every page load / stop; stale async probe callbacks bail.
   let loadToken = 0;
   // Scrubbing: while the user drags the seek bar, timeupdate must not yank the
   // thumb back; the real seek is committed on pointer release.
   let scrubbing = false;
   let scrubValue = 0;
+  // Seeking ahead to a not-yet-ready chunk: suppress timeupdate from the old
+  // chunk overwriting the committed position while we wait for the probe.
+  let seekingAhead = false;
+  // True between audio.currentTime assignment and the 'seeked' event: suppress
+  // timeupdate from firing before the browser applies the seek.
+  let seekingInChunk = false;
 
   // ------------------------------------------------------------------
   // UI sync
@@ -157,36 +180,7 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
   // Record: synthesize page range → downloadable WAV
   // ------------------------------------------------------------------
 
-  /** Fetch sections for the current book (cached; no-op if already fetched). */
-  async function ensureSections(): Promise<void> {
-    if (bookId === null) return;
-    if (sectionsFetchedForBook === bookId) return;
-    try {
-      cachedSections = await getSections(bookId);
-      sectionsFetchedForBook = bookId;
-    } catch {
-      cachedSections = [];
-    }
-  }
-
-  /**
-   * Find the top-level section (chapter) that contains `page` (1-based).
-   * Sections from the backend use 0-based pages; convert when comparing.
-   */
-  function chapterForPage(page1: number): Section | null {
-    const page0 = page1 - 1; // backend is 0-based
-    // Prefer the deepest matching section at level 1 (chapter-level TOC entries)
-    // or, if none, the deepest at any level.
-    let best: Section | null = null;
-    for (const s of cachedSections) {
-      if (page0 >= s.start_page && page0 <= s.end_page) {
-        if (best === null || s.level <= best.level) {
-          best = s;
-        }
-      }
-    }
-    return best;
-  }
+  // (chapter lookup uses chapterForPage from ../core/chapters.ts, applied to `chapters`)
 
   function updateRecordControls(): void {
     const disabled = bookId === null;
@@ -198,10 +192,9 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     if (bookId !== null && pageCount > 0) {
       recordFromEl.max = String(pageCount);
       recordToEl.max = String(pageCount);
-      // Default to the reader's current page (1-based)
-      const currentPage = reader.position.page;
-      if (!recordFromEl.dataset["userSet"]) recordFromEl.value = String(currentPage);
-      if (!recordToEl.dataset["userSet"]) recordToEl.value = String(currentPage);
+      // Default to the live current page (updated via onPageChange on every nav).
+      if (!recordFromEl.dataset["userSet"]) recordFromEl.value = String(currentReaderPage);
+      if (!recordToEl.dataset["userSet"]) recordToEl.value = String(currentReaderPage);
     }
   }
 
@@ -210,7 +203,7 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
   recordToEl.addEventListener("input", () => { recordToEl.dataset["userSet"] = "1"; });
 
   /** Compute the [from, to] (1-based, inclusive) page range from the current scope selection. */
-  async function resolveRecordRange(): Promise<{ from: number; to: number } | null> {
+  function resolveRecordRange(): { from: number; to: number } | null {
     if (bookId === null) return null;
     const scope = recordScopeSel.value;
     if (scope === "range") {
@@ -218,22 +211,17 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
       const to = Math.min(pageCount, parseInt(recordToEl.value, 10) || pageCount);
       return { from, to };
     }
-    // Chapter-based scopes: fetch sections first.
-    await ensureSections();
-    const currentPage = reader.position.page; // 1-based
-    const chapter = chapterForPage(currentPage);
-    if (!chapter) {
-      // No section found — fall back to current page only.
-      return { from: currentPage, to: currentPage };
+    // Chapter-based scopes: use the derived chapter spans (set via setOutline).
+    const ch = chapterForPage(chapters, currentReaderPage);
+    if (!ch) {
+      // No chapter found — fall back to current page only.
+      return { from: currentReaderPage, to: currentReaderPage };
     }
-    // Backend pages are 0-based; convert to 1-based for display/record.
-    const chapterStart = chapter.start_page + 1;
-    const chapterEnd = chapter.end_page + 1;
     if (scope === "entire-chapter") {
-      return { from: chapterStart, to: chapterEnd };
+      return { from: ch.startPage, to: ch.endPage };
     }
     // scope === "rest-of-chapter"
-    return { from: currentPage, to: chapterEnd };
+    return { from: currentReaderPage, to: ch.endPage };
   }
 
   recordScopeSel.addEventListener("change", () => {
@@ -242,7 +230,7 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
 
   recordBtn.addEventListener("click", async () => {
     if (bookId === null) return;
-    const range = await resolveRecordRange();
+    const range = resolveRecordRange();
     if (!range) return;
     const { from, to } = range;
     if (from > to) {
@@ -344,6 +332,16 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
       if (waitingForChunk === i) {
         waitingForChunk = null;
         playChunk(i, true);
+      } else if (pendingSeekChunk === i) {
+        // A seek was requested for this chunk while it was still loading.
+        pendingSeekChunk = null;
+        seekingAhead = false;
+        const offset = pendingSeekOffset ?? 0;
+        pendingSeekOffset = null;
+        const wantPlay = status === "playing" || status === "generating";
+        playChunk(i, wantPlay);
+        // pendingSeekOffset is read in canplay; re-set it so canplay applies it.
+        pendingSeekOffset = offset;
       }
       probeChunk(page, i + 1, token);
     };
@@ -371,6 +369,9 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     currentChunk = 0;
     waitingForChunk = null;
     pendingSeekOffset = null;
+    pendingSeekChunk = null;
+    seekingAhead = false;
+    seekingInChunk = false;
     autoPlay = auto;
 
     audio.pause();
@@ -432,6 +433,7 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     // load() (called by playChunk) reset playbackRate to 1; restore the user's choice.
     audio.playbackRate = playbackRate;
     if (pendingSeekOffset != null) {
+      seekingInChunk = true; // suppress timeupdate until seeked fires
       audio.currentTime = Math.min(
         pendingSeekOffset,
         isFinite(audio.duration) ? audio.duration : pendingSeekOffset
@@ -447,8 +449,15 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
   });
 
   audio.addEventListener("timeupdate", () => {
-    if (scrubbing) return; // don't fight the drag
+    if (scrubbing) return;       // don't fight a drag
+    if (seekingAhead) return;    // don't revert committed seek while probe is in flight
+    if (seekingInChunk) return;  // don't revert before browser applies currentTime seek
     setElapsed(cumulativeBefore(currentChunk) + audio.currentTime);
+  });
+
+  // Clear seekingInChunk once the browser has applied the currentTime change.
+  audio.addEventListener("seeked", () => {
+    seekingInChunk = false;
   });
 
   audio.addEventListener("ended", () => {
@@ -536,34 +545,60 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     // otherwise scrubbing out of the parked state leaves the bar frozen.
     const wantPlay = status === "playing" || status === "generating";
     if (c === currentChunk) {
-      audio.currentTime = offset;
+      // Clear any pending ahead-seek since we've committed to the current chunk.
+      seekingAhead = false;
+      pendingSeekChunk = null;
+      // If the audio element has loaded (has metadata), seek directly.
+      // If it's still loading (readyState < HAVE_METADATA), stash the offset
+      // as a pendingSeekOffset so the canplay handler applies it on load.
+      if (audio.readyState >= HTMLMediaElement.HAVE_METADATA) {
+        seekingInChunk = true; // suppress timeupdate until 'seeked' fires
+        audio.currentTime = offset;
+        pendingSeekOffset = null;
+      } else {
+        pendingSeekOffset = offset;
+      }
       if (wantPlay && audio.paused) audio.play().then(() => setStatus("playing")).catch(() => {});
     } else if (chunks[c]?.ready) {
       pendingSeekOffset = offset;
       playChunk(c, wantPlay);
     } else {
-      return; // chunk not synthesized yet — ignore (genuine race only)
+      // Chunk not synthesized yet — park the seek; probeChunk will apply it
+      // once the chunk's metadata loads.  Still update the seek bar so that
+      // a second rapid press reads the correct position and accumulates.
+      // Raise seekingAhead so timeupdate from the old chunk doesn't revert
+      // the committed position while we wait.
+      pendingSeekChunk = c;
+      pendingSeekOffset = offset;
+      seekingAhead = true;
     }
     setElapsed(target);
   }
 
   // Relative seek: move currentTime by delta seconds, clamped to [0, loaded].
   //
-  // We use `parseFloat(seek.value)` — the seek bar's last committed value — as
-  // the source of truth for the current playback position. This avoids reading
-  // `audio.currentTime` directly, which is unreliable immediately after a seek:
-  // `audio.load()` (called inside `playChunk`) resets `currentTime` to 0
-  // asynchronously, so two rapid presses of the same button would both read 0
-  // and produce the same target → only the first press appears to work.
-  // `seek.value` is updated synchronously by `setElapsed()` on every committed
-  // seek and on every `timeupdate`, so it always reflects the intended position.
+  // Source of truth for current position: `seek.value` (the bar's last committed
+  // value), NOT `audio.currentTime`.  After a cross-chunk seek, `playChunk`
+  // calls `audio.load()` which resets `currentTime` to 0 before `canplay` fires;
+  // if a second button press reads `currentTime` at that moment it sees 0 and
+  // the two presses produce the same target.  `seek.value` is updated
+  // synchronously by `setElapsed()` on every committed seek.
+  //
+  // Upper-clamp fix: chunk durations are populated asynchronously by probeChunk.
+  // Before any probe completes, `totalLoaded = 0` — so clamping to `totalLoaded`
+  // collapses every seek to 0.  We therefore only apply the upper clamp when at
+  // least one duration is known (totalLoaded > 0); otherwise we pass the raw
+  // target to seekTo, which clamps against `audio.duration` internally.
   function relativeSeek(delta: number): void {
     if (status === "idle") return;
     // Committed position: either the scrub-in-progress value or the seek bar.
     const currentPos = scrubbing ? scrubValue : parseFloat(seek.value);
     let totalLoaded = 0;
     for (const c of chunks) totalLoaded += c?.duration || 0;
-    const newTarget = Math.max(0, Math.min(totalLoaded, currentPos + delta));
+    const rawTarget = currentPos + delta;
+    const newTarget = totalLoaded > 0
+      ? Math.max(0, Math.min(totalLoaded, rawTarget))
+      : Math.max(0, rawTarget);
     seekTo(newTarget);
   }
 
@@ -610,11 +645,10 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
       stopPlayback("");
       bookId = id;
       pageCount = count;
-      // Reset section cache whenever a new book is bound.
-      if (sectionsFetchedForBook !== id) {
-        cachedSections = [];
-        sectionsFetchedForBook = null;
-      }
+      // Reset chapter spans; they will be supplied via setOutline once the
+      // new document's outline is parsed.
+      chapters = [];
+      currentReaderPage = 1;
       // Reset user-set flags so page inputs default to current reader position.
       delete recordFromEl.dataset["userSet"];
       delete recordToEl.dataset["userSet"];
@@ -624,11 +658,19 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
       stopPlayback("");
       bookId = null;
       pageCount = 0;
-      cachedSections = [];
-      sectionsFetchedForBook = null;
+      chapters = [];
+      currentReaderPage = 1;
       delete recordFromEl.dataset["userSet"];
       delete recordToEl.dataset["userSet"];
       updateControls();
+    },
+    onPageChange(page: number): void {
+      currentReaderPage = page;
+      // Refresh the record range defaults (only if not user-overridden).
+      updateRecordControls();
+    },
+    setOutline(outline: OutlineNode[]): void {
+      chapters = buildChapters(outline, pageCount);
     },
   };
 }
