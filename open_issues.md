@@ -109,6 +109,59 @@ The pause between a figure caption and the surrounding text is still too small �
 ## 16. Re-fix #6 (seek) and #8 (record defaults + chapter modes)
 `[x]` done — all three browser-verified on 6160
 
-- **#6 seek:** ✅ FIXED — browser-verified live on 6160 (clicking +10 twice goes 27→37→47, accumulates correctly; clamps at ends). Root cause: `totalLoaded` summed chunk durations that were 0 until async probes finished, so every press clamped to 0; plus a `timeupdate` race overwrote the committed position.
+- **#6 seek:** ⚠️ NOT actually fixed — still broken during real playback (verified only while paused last time, which hid the bug). Reopened as **#24**.
 - **#8 default range:** ✅ FIXED — browser-verified (book opened at resume page 34, record range pre-fills 34/34, updates on navigation).
 - **#8 chapter modes + #12 nav:** ✅ FIXED — chapter helper now targets real chapters (Chapter N / Appendix; front-matter + Parts also boundaries, deduped). Browser-verified: page 34 → chapter 25–58, Next-chapter → 59. Record "Entire chapter" = 25–58, "Rest of chapter" = 34–58 (same helper).
+
+---
+
+## Round 4 — `enhance_reader` (2026-06-13)
+
+## 17. Clickable links — in the page text AND the table of contents
+`[ ]` feature
+
+Hyperlinks are currently disabled. Re-enable them: links inside the PDF text (e.g. URLs, cross-references) and links in the table of contents should be clickable and navigate (internal links jump to the page; external links open). The TOC links are especially useful.
+
+## 18. Narrate code blocks — slowly, with symbol expansion
+`[ ]` feature
+
+Code blocks are currently skipped by narration (they were deliberately excluded). Now they SHOULD be read, and **slowly**. Ideally expand symbols/structure so code is intelligible by ear: `=` → "equals", function calls read with their parameter list, etc. (Exact approach TBD — may need a code-aware text transform before TTS.) Applies to recording too.
+
+## 19. Narration text normalization (numbers, identifiers, plurals)
+`[ ]` bug
+
+The TTS reads some normal text in weird ways. Examples:
+- `800,000` → "eight hundred, comma, zero zero zero" (should be "eight hundred thousand").
+- `transformers.pipeline` → "transformers" [long pause] "pipeline" (the `.` is read as a sentence break).
+- `GPU(s)` → "GEE PEE YOU … S" (the `(s)` plural is mishandled).
+Likely needs a normalization pass over the text before it reaches the local TTS (numbers, dotted identifiers, parenthetical plurals, etc.).
+
+## 20. Title voice bug — some titles literally say "voice af_bella title"
+`[!]` bug (regression in #15)
+
+The distinct-voice feature works for figure captions and SOME titles, but other titles literally speak the marker — "voice af_bella title" — instead of switching voice. So the voice-tag wasn't reliably parsed/stripped for all heading chunks (it leaks into synthesis as literal text). #15 was declared done without verifying the audio for every title. Fix so EVERY heading uses the alternate voice and never speaks the tag.
+
+## 21. PDF page stays white under dark themes
+`[ ]` feature / question
+
+When a dark theme is selected, the rendered PDF page itself stays white. Make the page respect the theme where sensible (e.g. a per-theme canvas filter / dimming for dark schemes). May not be perfectly possible (inverting images looks odd) — investigate and do what looks good; keep it optional/sane.
+
+## 22. Themes — more interesting schemes, fewer plain ones
+`[ ]` feature (refines #13)
+
+Too many plain-dark and plain-white themes. **Keep Midnight Blue exactly as is — it stays the default, do not alter or remove it.** Replace/augment the plainer ones with more interesting, distinctive schemes.
+
+## 23. Show the open book's name
+`[ ]` feature
+
+The name of the currently-open book should appear somewhere in the reader UI, displayed nicely, so it's clear what book is open.
+
+## 24. Seek buttons STILL broken (3rd attempt)
+`[!]` bug — same behavior three times running
+
+The relative-seek buttons still don't work in real use: same stuck behavior. Previous fixes verified only while paused; the bug occurs **during playback** (and likely when a seek crosses a chunk boundary). Must be diagnosed against real playback and verified by clicking the actual button **while audio is playing**, including a seek that crosses chunks.
+
+## 25. Fuzzy search (exploratory)
+`[ ]` feature
+
+Consider adding fuzzy matching to search (there are libraries for this, e.g. Fuse.js). Evaluate whether it improves the full-book search UX; implement if it makes sense.
