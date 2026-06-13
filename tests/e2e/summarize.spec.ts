@@ -11,6 +11,9 @@
  *   - Source: Book | Web | Both.
  *   - Page mode marks covered pages orange; Selected text uses the native
  *     blue highlight over the text layer (mirrored by a persistent overlay).
+ *
+ * Task #34: The AI panel is now a right slide-in panel, closed by default.
+ * Tests open it via #btn-ai-toggle before interacting with panel controls.
  */
 import { test, expect } from "@playwright/test";
 import { resolve, dirname } from "path";
@@ -36,12 +39,23 @@ async function stubAi(page: import("@playwright/test").Page): Promise<void> {
   );
 }
 
+/**
+ * Open the AI panel via the toggle button (#btn-ai-toggle).
+ * The panel is hidden by default (Task #34); every test that interacts with
+ * panel controls must call this first.
+ */
+async function openAiPanel(page: import("@playwright/test").Page): Promise<void> {
+  await page.locator("#btn-ai-toggle").click();
+  await expect(page.locator("#ai-panel")).toHaveClass(/ai-panel--open/);
+}
+
 async function openFixturePdf(page: import("@playwright/test").Page): Promise<void> {
   await page.goto("/");
   await page.locator("#open-file").setInputFiles(fixturePath);
   await expect(page.locator("#page-indicator")).toHaveText("Page 1 of 3", {
     timeout: 15_000,
   });
+  await openAiPanel(page);
 }
 
 /**
@@ -55,6 +69,7 @@ async function showReader(page: import("@playwright/test").Page): Promise<void> 
     document.querySelector("#library-view")?.setAttribute("hidden", "");
     document.querySelector("#app")?.removeAttribute("hidden");
   });
+  await openAiPanel(page);
 }
 
 /** Switch to Page-window mode with N pages (default window is Selected text). */
@@ -77,9 +92,45 @@ test.beforeEach(async ({ page }) => {
 });
 
 test.describe("AI panel — presence", () => {
-  test("AI panel + Run button are visible after load", async ({ page }) => {
+  test("toggle button #btn-ai-toggle exists in the reader header", async ({ page }) => {
+    await page.goto("/");
+    await page.evaluate(() => {
+      document.querySelector("#library-view")?.setAttribute("hidden", "");
+      document.querySelector("#app")?.removeAttribute("hidden");
+    });
+    const btn = page.locator("#btn-ai-toggle");
+    await expect(btn).toHaveCount(1);
+    await expect(btn).toHaveAttribute("aria-label", "AI Companion");
+  });
+
+  test("AI panel is hidden by default; opens via toggle button", async ({ page }) => {
+    await page.goto("/");
+    await page.evaluate(() => {
+      document.querySelector("#library-view")?.setAttribute("hidden", "");
+      document.querySelector("#app")?.removeAttribute("hidden");
+    });
+    // Panel starts closed (width:0, no open class)
+    await expect(page.locator("#ai-panel")).not.toHaveClass(/ai-panel--open/);
+    // Open it
+    await page.locator("#btn-ai-toggle").click();
+    await expect(page.locator("#ai-panel")).toHaveClass(/ai-panel--open/);
+  });
+
+  test("close button inside the panel closes it", async ({ page }) => {
+    await page.goto("/");
+    await page.evaluate(() => {
+      document.querySelector("#library-view")?.setAttribute("hidden", "");
+      document.querySelector("#app")?.removeAttribute("hidden");
+    });
+    await page.locator("#btn-ai-toggle").click();
+    await expect(page.locator("#ai-panel")).toHaveClass(/ai-panel--open/);
+    await page.locator("#ai-panel-close").click();
+    await expect(page.locator("#ai-panel")).not.toHaveClass(/ai-panel--open/);
+  });
+
+  test("AI panel + Run button are visible after opening", async ({ page }) => {
     await showReader(page);
-    await expect(page.locator("#ai-panel")).toBeVisible();
+    await expect(page.locator("#ai-panel")).toHaveClass(/ai-panel--open/);
     await expect(page.locator("#ai-run-btn")).toBeVisible();
   });
 
@@ -158,6 +209,12 @@ test.describe("AI panel — source & model", () => {
     await expect(page.locator("#ai-model")).toHaveValue("gpt-5.4-nano");
     await page.locator("#ai-model").selectOption("gpt-5.4-mini");
     await page.reload();
+    // Re-open panel after reload
+    await page.evaluate(() => {
+      document.querySelector("#library-view")?.setAttribute("hidden", "");
+      document.querySelector("#app")?.removeAttribute("hidden");
+    });
+    await openAiPanel(page);
     await expect(page.locator("#ai-model")).toHaveValue("gpt-5.4-mini");
   });
 });

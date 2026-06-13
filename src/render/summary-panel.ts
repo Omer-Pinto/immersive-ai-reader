@@ -10,14 +10,16 @@
  *   - Page          → N pages from the current Position (marked orange).
  *   - Selected text → whatever the reader highlighted on the page (native
  *                     browser selection over the text layer).
- *   - Chapter       → the current chapter's page range from the PDF outline
- *                     (the chapter map), marked orange.
  *
  * Source (grounding) selects where the answer's facts come from: Book (only the
  * window), Web (web_search, no book text), or Both.
  *
  * Per ADR-0003: no AI call until the reader clicks Run.
  * Per ADR-0006: BYO key from .env, direct browser → OpenAI call.
+ *
+ * Layout (Task #34): #ai-panel is a RIGHT slide-in panel, closed by default.
+ * A ✨ toggle button is injected into the reader header. The panel slides in
+ * from the right when the .ai-panel--open class is toggled.
  */
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import type { Reader } from "../core/reader.js";
@@ -97,11 +99,54 @@ export function initSummaryPanel(opts: AiPanelOptions): void {
 
   injectStyles();
 
+  // ------------------------------------------------------------------
+  // Task #34 — Inject the ✨ toggle button into the reader header
+  // ------------------------------------------------------------------
+  const readerHeader = opts.container.querySelector<HTMLElement>("#reader-column header");
+  if (readerHeader && !readerHeader.querySelector("#btn-ai-toggle")) {
+    const toggleBtn = document.createElement("button");
+    toggleBtn.id = "btn-ai-toggle";
+    toggleBtn.setAttribute("aria-label", "AI Companion");
+    toggleBtn.setAttribute("title", "AI Companion");
+    toggleBtn.setAttribute("aria-controls", "ai-panel");
+    toggleBtn.setAttribute("aria-expanded", "false");
+    toggleBtn.textContent = "✨";
+    // Place at the right end of the header
+    readerHeader.appendChild(toggleBtn);
+
+    toggleBtn.addEventListener("click", () => {
+      const panel = container.querySelector<HTMLElement>("#ai-panel");
+      if (!panel) return;
+      const isOpen = panel.classList.toggle("ai-panel--open");
+      panel.setAttribute("aria-hidden", isOpen ? "false" : "true");
+      toggleBtn.setAttribute("aria-expanded", isOpen ? "true" : "false");
+      toggleBtn.classList.toggle("ai-toggle--active", isOpen);
+    });
+  }
+
+  // ------------------------------------------------------------------
+  // Build the panel element
+  // ------------------------------------------------------------------
   const panel = document.createElement("aside");
   panel.id = "ai-panel";
   panel.setAttribute("aria-label", "AI Companion panel");
+  panel.setAttribute("aria-hidden", "true");
   panel.innerHTML = buildPanelHTML();
   container.appendChild(panel);
+
+  // ------------------------------------------------------------------
+  // Close button inside the panel
+  // ------------------------------------------------------------------
+  const closeBtn = panel.querySelector<HTMLButtonElement>("#ai-panel-close")!;
+  closeBtn.addEventListener("click", () => {
+    panel.classList.remove("ai-panel--open");
+    panel.setAttribute("aria-hidden", "true");
+    const toggleBtn = container.querySelector<HTMLElement>("#btn-ai-toggle");
+    if (toggleBtn) {
+      toggleBtn.setAttribute("aria-expanded", "false");
+      toggleBtn.classList.remove("ai-toggle--active");
+    }
+  });
 
   // ------------------------------------------------------------------
   // Element references
@@ -343,78 +388,93 @@ function buildPanelHTML(): string {
 
   return `
     <div class="ai-panel-inner">
-      <h2 class="ai-panel-title">AI Companion</h2>
 
-      <section class="ai-section" aria-label="API key status">
+      <!-- Panel header with title and close button -->
+      <div class="ai-panel-header">
+        <span class="ai-panel-title">✨ AI Companion</span>
+        <button id="ai-panel-close" class="ai-panel-close-btn" aria-label="Close AI Companion" title="Close">&#x2715;</button>
+      </div>
+
+      <!-- API key status — always visible so the user knows if it's missing -->
+      <div class="ai-key-row">
         <span id="ai-key-status" class="ai-key-status"></span>
-      </section>
+      </div>
 
-      <!-- Granularity: what window the action runs on -->
-      <section id="ai-granularity-section" class="ai-section" aria-label="Granularity">
-        <span class="ai-label">Window</span>
+      <!-- ── WINDOW ── What text the action runs on -->
+      <div class="ai-group">
+        <div class="ai-group-label">Window</div>
+
         <div class="ai-radio-col">
           <label class="ai-radio-label">
             <input type="radio" name="ai-granularity" id="ai-granularity-selection" value="selection" checked />
-            Selected text <span class="ai-mark-swatch ai-mark-swatch--selection" title="blue highlight"></span>
+            <span class="ai-radio-text">
+              Selected text
+              <span class="ai-mark-swatch ai-mark-swatch--selection" title="blue highlight"></span>
+            </span>
           </label>
+
           <label class="ai-radio-label">
             <input type="radio" name="ai-granularity" id="ai-granularity-page" value="page" />
-            <span id="ai-num-wrap" class="ai-num-wrap">
-              <input type="number" id="ai-num-n" class="ai-input ai-input-small" min="1" max="50" value="1" />
+            <span class="ai-radio-text">
+              <span id="ai-num-wrap" class="ai-num-wrap">
+                <input type="number" id="ai-num-n" class="ai-input ai-input-small" min="1" max="50" value="1" />
+              </span>
+              page(s) from here
+              <span class="ai-mark-swatch ai-mark-swatch--page" title="marked orange"></span>
             </span>
-            page(s) from here <span class="ai-mark-swatch ai-mark-swatch--page" title="marked orange"></span>
           </label>
         </div>
+
         <div class="ai-select-hint" id="ai-select-hint">
           <span id="ai-select-status">Highlight text on the page with your cursor to pick it.</span>
         </div>
-      </section>
+      </div>
 
-      <!-- Source (grounding). Web/Both are disabled pending a real spec — see
-           .scratch/.../issues/11-redeclare-web-and-both-source-modes.md -->
-      <section class="ai-section" aria-label="Source">
-        <span class="ai-label">Source</span>
+      <!-- ── SOURCE ── Where the facts come from -->
+      <div class="ai-group">
+        <div class="ai-group-label">Source</div>
         <div class="ai-radio-row">
           <label class="ai-radio-label">
             <input type="radio" name="ai-source" id="ai-source-book" value="book" checked />
-            Book
+            <span class="ai-radio-text">Book</span>
           </label>
           <label class="ai-radio-label ai-radio-label--disabled">
             <input type="radio" name="ai-source" id="ai-source-web" value="web" disabled />
-            Web
+            <span class="ai-radio-text">Web</span>
           </label>
           <label class="ai-radio-label ai-radio-label--disabled">
             <input type="radio" name="ai-source" id="ai-source-both" value="both" disabled />
-            Both
+            <span class="ai-radio-text">Both</span>
           </label>
         </div>
         <span class="ai-disabled-note">Web &amp; Both are off until their behaviour is re-specced.</span>
-      </section>
+      </div>
 
-      <!-- Model -->
-      <section class="ai-section" aria-label="Model">
-        <label for="ai-model" class="ai-label">Model</label>
+      <!-- ── MODEL ── -->
+      <div class="ai-group">
+        <label for="ai-model" class="ai-group-label">Model</label>
         <select id="ai-model" class="ai-select">
           ${modelOptions}
         </select>
-      </section>
+      </div>
 
-      <!-- The one box -->
-      <section class="ai-section" aria-label="Ask or summarise">
+      <!-- ── QUESTION ── The one box -->
+      <div class="ai-group ai-group--question">
         <textarea
           id="ai-question"
           class="ai-textarea"
           rows="3"
           placeholder="Ask anything about what you're reading. Say nothing and I'll summarise nicely…"
         ></textarea>
-      </section>
+      </div>
 
-      <!-- Run + Result -->
-      <section class="ai-section" aria-label="Run">
+      <!-- ── RUN ── Action + feedback -->
+      <div class="ai-run-area">
         <button id="ai-run-btn" class="ai-btn-primary">Run</button>
         <div id="ai-status" class="ai-status"></div>
         <div id="ai-result" class="ai-result" aria-live="polite"></div>
-      </section>
+      </div>
+
     </div>
   `;
 }
@@ -429,55 +489,157 @@ function injectStyles(): void {
   const style = document.createElement("style");
   style.id = "ai-panel-styles";
   style.textContent = `
-    #ai-panel {
-      width: 320px;
-      flex-shrink: 0;
-      background: var(--surface);
-      border-left: 1px solid var(--border);
-      overflow-y: auto;
+    /* ----------------------------------------------------------------
+       App layout: reader column + AI panel side-by-side.
+       The AI panel collapses to width:0 when closed (mirrors TOC pattern).
+    ---------------------------------------------------------------- */
+    #reader-column {
+      flex: 1;
+      min-width: 0;
       display: flex;
       flex-direction: column;
     }
-    .ai-panel-inner {
-      padding: 1.25rem;
+
+    /* ----------------------------------------------------------------
+       AI panel — collapsed by default (Task #34)
+    ---------------------------------------------------------------- */
+    #ai-panel {
+      width: 0;
+      flex-shrink: 0;
+      overflow: hidden;
+      background: var(--surface);
+      border-left: 0 solid var(--border);
       display: flex;
       flex-direction: column;
-      gap: 1.1rem;
+      transition: width 0.22s ease, border-left-width 0.22s ease;
+    }
+    #ai-panel.ai-panel--open {
+      width: 320px;
+      border-left-width: 1px;
+      overflow-y: auto;
+    }
+
+    /* ----------------------------------------------------------------
+       Toggle button in the reader header (Task #34)
+    ---------------------------------------------------------------- */
+    #btn-ai-toggle {
+      padding: 0.3rem 0.65rem;
+      background: var(--surface2);
+      color: var(--text);
+      border: none;
+      border-radius: 4px;
+      cursor: pointer;
+      font-size: 1rem;
+      line-height: 1;
+      transition: background 0.15s;
+      flex-shrink: 0;
+      margin-left: auto;
+    }
+    #btn-ai-toggle:hover {
+      background: var(--border);
+    }
+    #btn-ai-toggle.ai-toggle--active {
+      background: var(--border);
+      outline: 2px solid var(--accent);
+      outline-offset: 1px;
+    }
+
+    /* ----------------------------------------------------------------
+       Panel inner layout (Task #35 — visual hierarchy refactor)
+    ---------------------------------------------------------------- */
+    .ai-panel-inner {
+      width: 320px;
+      padding: 0 0 1.5rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0;
+    }
+
+    /* Panel header row */
+    .ai-panel-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0.85rem 1rem 0.75rem;
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
     }
     .ai-panel-title {
-      margin: 0;
-      font-size: 0.95rem;
-      font-weight: 600;
+      font-size: 0.9rem;
+      font-weight: 700;
       color: var(--accent);
+      letter-spacing: 0.01em;
     }
-    .ai-section {
+    .ai-panel-close-btn {
+      background: none;
+      border: none;
+      color: var(--text-muted);
+      font-size: 0.95rem;
+      cursor: pointer;
+      padding: 0.2rem 0.35rem;
+      border-radius: 3px;
+      line-height: 1;
+      transition: background 0.12s, color 0.12s;
+    }
+    .ai-panel-close-btn:hover {
+      background: var(--surface2);
+      color: var(--text);
+    }
+
+    /* API key status pill */
+    .ai-key-row {
+      padding: 0.5rem 1rem 0.45rem;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+    }
+    .ai-key-status {
+      font-size: 0.73rem;
+      color: #e87070;
+      display: block;
+    }
+    .ai-key-status[data-has-key="true"] {
+      color: #7ec8a0;
+    }
+
+    /* ----------------------------------------------------------------
+       Control groups (Window / Source / Model / Question)
+    ---------------------------------------------------------------- */
+    .ai-group {
+      padding: 0.8rem 1rem 0.7rem;
+      border-bottom: 1px solid var(--border);
       display: flex;
       flex-direction: column;
       gap: 0.45rem;
     }
-    .ai-label {
-      font-size: 0.78rem;
+    .ai-group--question {
+      border-bottom: none;
+      padding-bottom: 0.4rem;
+    }
+    .ai-group-label {
+      font-size: 0.7rem;
+      font-weight: 600;
       color: var(--text-muted);
-      font-weight: 500;
       text-transform: uppercase;
-      letter-spacing: 0.04em;
+      letter-spacing: 0.06em;
     }
-    .ai-radio-row {
-      display: flex;
-      gap: 0.75rem;
-      flex-wrap: wrap;
-    }
+
+    /* Radio controls */
     .ai-radio-col {
       display: flex;
       flex-direction: column;
-      gap: 0.25rem;
+      gap: 0.3rem;
+    }
+    .ai-radio-row {
+      display: flex;
+      gap: 0.6rem;
+      flex-wrap: wrap;
     }
     .ai-radio-label {
-      font-size: 0.85rem;
-      color: var(--text);
       display: flex;
       align-items: center;
-      gap: 0.35rem;
+      gap: 0.4rem;
+      font-size: 0.84rem;
+      color: var(--text);
       cursor: pointer;
     }
     .ai-radio-label--disabled {
@@ -485,19 +647,26 @@ function injectStyles(): void {
       opacity: 0.4;
       cursor: not-allowed;
     }
+    .ai-radio-text {
+      display: flex;
+      align-items: center;
+      gap: 0.3rem;
+    }
     .ai-disabled-note {
-      font-size: 0.72rem;
+      font-size: 0.7rem;
       color: var(--text-muted);
       opacity: 0.5;
       font-style: italic;
     }
+
+    /* Color swatches next to granularity labels */
     .ai-mark-swatch {
       display: inline-block;
-      width: 0.7rem;
-      height: 0.7rem;
+      width: 0.65rem;
+      height: 0.65rem;
       border-radius: 2px;
       vertical-align: middle;
-      margin-left: 0.15rem;
+      flex-shrink: 0;
     }
     .ai-mark-swatch--page {
       background: rgba(255, 140, 0, 0.5);
@@ -507,90 +676,100 @@ function injectStyles(): void {
       background: rgba(80, 140, 240, 0.5);
       border: 1px solid rgba(80, 140, 240, 0.9);
     }
+
+    /* Page-count number input inline with radio */
     .ai-num-wrap {
-      display: inline-block;
+      display: inline-flex;
+      align-items: center;
     }
-    .ai-num-wrap .ai-input-small {
-      flex: 0 0 auto;
+    .ai-input {
+      padding: 0.3rem 0.45rem;
+      background: var(--surface2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      font-size: 0.84rem;
+    }
+    .ai-input-small {
       width: 3.2rem;
+      text-align: center;
       padding: 0.15rem 0.25rem;
     }
+
+    /* Selection pick hint */
     .ai-select-hint {
-      font-size: 0.78rem;
+      font-size: 0.76rem;
       color: var(--text-muted);
-      line-height: 1.4;
-      margin-top: 0.2rem;
+      line-height: 1.45;
     }
     #ai-select-status[data-picked="true"] {
       color: var(--accent);
     }
-    .ai-row {
-      display: flex;
-      align-items: center;
-      gap: 0.5rem;
-      margin-top: 0.2rem;
-    }
-    .ai-input {
-      flex: 1;
-      padding: 0.35rem 0.5rem;
-      background: var(--surface2);
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 4px;
-      font-size: 0.85rem;
-    }
-    .ai-input-small {
-      flex: 0 0 70px;
-      width: 70px;
-      text-align: center;
-    }
-    .ai-textarea {
-      padding: 0.4rem 0.5rem;
-      background: var(--surface2);
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 4px;
-      font-size: 0.85rem;
-      resize: vertical;
-      font-family: inherit;
-    }
+
+    /* Model select */
     .ai-select {
       padding: 0.35rem 0.5rem;
       background: var(--surface2);
       color: var(--text);
       border: 1px solid var(--border);
       border-radius: 4px;
-      font-size: 0.85rem;
+      font-size: 0.83rem;
       width: 100%;
     }
-    .ai-btn-primary {
-      padding: 0.45rem 1rem;
+
+    /* Textarea */
+    .ai-textarea {
+      width: 100%;
+      padding: 0.5rem 0.6rem;
       background: var(--surface2);
       color: var(--text);
-      border: none;
-      border-radius: 4px;
-      cursor: pointer;
-      font-size: 0.9rem;
-      font-weight: 600;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 0.84rem;
+      resize: vertical;
+      font-family: inherit;
+      line-height: 1.5;
+      transition: border-color 0.15s;
+    }
+    .ai-textarea:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+
+    /* ----------------------------------------------------------------
+       Run area — prominent action zone
+    ---------------------------------------------------------------- */
+    .ai-run-area {
+      padding: 0.85rem 1rem 0;
+      display: flex;
+      flex-direction: column;
+      gap: 0.55rem;
+    }
+    .ai-btn-primary {
       width: 100%;
+      padding: 0.6rem 1rem;
+      background: var(--accent);
+      color: var(--surface);
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 0.92rem;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      transition: opacity 0.15s, filter 0.15s;
     }
     .ai-btn-primary:hover:not(:disabled) {
-      background: var(--border);
+      filter: brightness(1.1);
     }
     .ai-btn-primary:disabled {
-      opacity: 0.5;
+      opacity: 0.45;
       cursor: not-allowed;
     }
-    .ai-key-status {
-      font-size: 0.75rem;
-      color: #e87070;
-    }
-    .ai-key-status[data-has-key="true"] {
-      color: #7ec8a0;
-    }
+
+    /* Status line */
     .ai-status {
-      font-size: 0.8rem;
-      min-height: 1.2em;
+      font-size: 0.78rem;
+      min-height: 1.1em;
       color: var(--accent);
     }
     .ai-status[data-type="error"] {
@@ -599,19 +778,15 @@ function injectStyles(): void {
     .ai-status[data-type="success"] {
       color: #7ec8a0;
     }
+
+    /* Result area */
     .ai-result {
       font-size: 0.875rem;
-      line-height: 1.6;
+      line-height: 1.65;
       color: var(--text);
       white-space: pre-wrap;
       word-break: break-word;
-    }
-    /* App layout: reader column + AI panel side-by-side */
-    #reader-column {
-      flex: 1;
-      min-width: 0;
-      display: flex;
-      flex-direction: column;
+      padding: 0.1rem 0;
     }
   `;
   document.head.appendChild(style);
