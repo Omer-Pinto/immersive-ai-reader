@@ -165,3 +165,40 @@ The relative-seek buttons still don't work in real use: same stuck behavior. Pre
 `[x]` done — Fuse.js fallback when exact search finds nothing (count shows `~fuzzy`)
 
 Consider adding fuzzy matching to search (there are libraries for this, e.g. Fuse.js). Evaluate whether it improves the full-book search UX; implement if it makes sense.
+
+---
+
+## Round 5 — testing feedback on `enhance_reader` (2026-06-13)
+
+## 26. Seek buttons STILL broken (4th attempt) — audio repeats / stops
+`[!]` bug — the seek-bar number moved in tests but the AUDIO playback is wrong
+
+Real symptoms during playback:
+- Skipping +10s makes the narration **repeat the text starting just after the first skip** (it loops back).
+- Skipping +20s in the middle of the range **stops ~12s later** instead of playing continuously.
+The bug is in the actual chunked-audio playback after a seek (continuity / chunk-advance), NOT the displayed position. Must verify by monitoring real audio over time after a seek — does it play continuously forward from the target without repeating or stopping?
+
+## 27. Fuzzy search doesn't work — constant results
+`[!]` bug (from #25)
+
+Fuzzy search returns the same constant results regardless of the query. Either fix it properly (and document how to use it with examples) or remove it entirely.
+
+## 28. Let the user control the PDF page background (decouple from theme)
+`[ ]` feature (replaces #21 approach)
+
+The per-theme PDF filter only ever makes the page black or white (not theme-colored), and tying it to the theme is confusing. Instead, give the user an explicit control for the **PDF page background (e.g. White / Dark / Sepia)**, independent of the UI theme. Persist it.
+
+## 29. Theme quality — faithful palettes + readability (UX expert)
+`[!]` bug / polish (refines #13/#22)
+
+Non-default themes are mixed: they don't faithfully match the famous schemes they claim, and about half produce **unreadable text — especially the narration Play button**. Bring in UI/UX expertise: make each non-default theme a faithful, readable palette with proper contrast on ALL controls (play/stop/seek/record buttons, inputs, panels). **Keep Midnight Blue exactly as-is and as the default.**
+
+## 30. Keep the app name AND show the book title; fix header spacing
+`[ ]` bug (from #23)
+
+Adding the book title removed the "Immersive AI Reading Companion" app name — that's the main app name and should stay. Show BOTH the app name and the current book title, laid out nicely. Also there's too much empty space between the Themes button and the search box — fix the header spacing.
+
+## 31. Code narration could be better
+`[~]` acknowledged — improved but not great; revisit (lower priority)
+
+Code is now read (slowly, with some symbol expansion) but it's far from perfect. Candidate for a deeper pass later.
