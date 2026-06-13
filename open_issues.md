@@ -118,17 +118,17 @@ The pause between a figure caption and the surrounding text is still too small �
 ## Round 4 — `enhance_reader` (2026-06-13)
 
 ## 17. Clickable links — in the page text AND the table of contents
-`[ ]` feature
+`[x]` done on `enhance_reader`/6160 (PDF annotation layer: internal→goToPage, external→new tab; selection intact)
 
 Hyperlinks are currently disabled. Re-enable them: links inside the PDF text (e.g. URLs, cross-references) and links in the table of contents should be clickable and navigate (internal links jump to the page; external links open). The TOC links are especially useful.
 
 ## 18. Narrate code blocks — slowly, with symbol expansion
-`[ ]` feature
+`[x]` done — code now narrated at 0.72× with symbol expansion (= → equals, calls → "of"); applies to recording
 
 Code blocks are currently skipped by narration (they were deliberately excluded). Now they SHOULD be read, and **slowly**. Ideally expand symbols/structure so code is intelligible by ear: `=` → "equals", function calls read with their parameter list, etc. (Exact approach TBD — may need a code-aware text transform before TTS.) Applies to recording too.
 
 ## 19. Narration text normalization (numbers, identifiers, plurals)
-`[ ]` bug
+`[x]` done — 800,000→eight hundred thousand; transformers.pipeline→"transformers dot pipeline"; GPU(s)→GPUs (live-verified)
 
 The TTS reads some normal text in weird ways. Examples:
 - `800,000` → "eight hundred, comma, zero zero zero" (should be "eight hundred thousand").
@@ -137,31 +137,31 @@ The TTS reads some normal text in weird ways. Examples:
 Likely needs a normalization pass over the text before it reaches the local TTS (numbers, dotted identifiers, parenthetical plurals, etc.).
 
 ## 20. Title voice bug — some titles literally say "voice af_bella title"
-`[!]` bug (regression in #15)
+`[x]` done — tokenizer now splits on every voice boundary; independently verified 0 chunks leak the marker (two-consecutive-heading case)
 
 The distinct-voice feature works for figure captions and SOME titles, but other titles literally speak the marker — "voice af_bella title" — instead of switching voice. So the voice-tag wasn't reliably parsed/stripped for all heading chunks (it leaks into synthesis as literal text). #15 was declared done without verifying the audio for every title. Fix so EVERY heading uses the alternate voice and never speaks the tag.
 
 ## 21. PDF page stays white under dark themes
-`[ ]` feature / question
+`[x]` done — per-theme `--pdf-filter` (dark themes invert the canvas); pure CSS
 
 When a dark theme is selected, the rendered PDF page itself stays white. Make the page respect the theme where sensible (e.g. a per-theme canvas filter / dimming for dark schemes). May not be perfectly possible (inverting images looks odd) — investigate and do what looks good; keep it optional/sane.
 
 ## 22. Themes — more interesting schemes, fewer plain ones
-`[ ]` feature (refines #13)
+`[x]` done — 11 curated schemes (Midnight Blue unchanged + default); dropped 3 plain, added High Contrast
 
 Too many plain-dark and plain-white themes. **Keep Midnight Blue exactly as is — it stays the default, do not alter or remove it.** Replace/augment the plainer ones with more interesting, distinctive schemes.
 
 ## 23. Show the open book's name
-`[ ]` feature
+`[x]` done — book title shown in the reader header (truncates gracefully)
 
 The name of the currently-open book should appear somewhere in the reader UI, displayed nicely, so it's clear what book is open.
 
 ## 24. Seek buttons STILL broken (3rd attempt)
-`[!]` bug — same behavior three times running
+`[x]` done — browser-verified DURING playback (presses accumulate, no longer stuck). Root cause: totalLoaded clamp fired against unprobed chunks. Note: seeking far into not-yet-buffered audio lands at the buffered boundary.
 
 The relative-seek buttons still don't work in real use: same stuck behavior. Previous fixes verified only while paused; the bug occurs **during playback** (and likely when a seek crosses a chunk boundary). Must be diagnosed against real playback and verified by clicking the actual button **while audio is playing**, including a seek that crosses chunks.
 
 ## 25. Fuzzy search (exploratory)
-`[ ]` feature
+`[x]` done — Fuse.js fallback when exact search finds nothing (count shows `~fuzzy`)
 
 Consider adding fuzzy matching to search (there are libraries for this, e.g. Fuse.js). Evaluate whether it improves the full-book search UX; implement if it makes sense.
