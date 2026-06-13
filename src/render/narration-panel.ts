@@ -137,6 +137,18 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
   let pendingSeekChunk: number | null = null;
   // Incremented on every page load / stop; stale async probe callbacks bail.
   let loadToken = 0;
+  // Incremented every time a cross-chunk seek authoritatively takes over
+  // playback (i.e., seekTo switches away from the current chunk — either to a
+  // ready chunk or by parking for an unready one).  The 'ended' handler checks
+  // this against currentChunkSeekToken: if they differ, the ended event is
+  // stale (the seek already owns the next chunk) and must not call
+  // playChunk(next), which would replay the skipped chunk from offset 0.
+  let seekToken = 0;
+  // The value of seekToken at the moment the current chunk began playing
+  // (set inside playChunk).  Stays stable while the chunk plays normally;
+  // changes only when seekTo bumps seekToken and calls playChunk for the new
+  // target chunk.  The 'ended' handler compares these two values.
+  let currentChunkSeekToken = 0;
   // Scrubbing: while the user drags the seek bar, timeupdate must not yank the
   // thumb back; the real seek is committed on pointer release.
   let scrubbing = false;
@@ -302,6 +314,9 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     const url = pageChunkUrl(bookId, narratingPage, i);
     if (!chunks[i]) chunks[i] = { url, duration: 0, ready: false };
     currentChunk = i;
+    // Snapshot the current seekToken so the 'ended' handler can detect whether
+    // a cross-chunk seek displaced this chunk before it finished playing.
+    currentChunkSeekToken = seekToken;
     autoPlay = auto;
     audio.src = url;
     audio.load(); // resets playbackRate to 1; re-applied in the canplay handler
@@ -380,6 +395,10 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     seekingAhead = false;
     seekingInChunk = false;
     autoPlay = auto;
+    // Reset seek-ownership tokens for the new page so no stale 'ended' from
+    // the previous page can advance past the first chunk.
+    seekToken = 0;
+    currentChunkSeekToken = 0;
 
     audio.pause();
     audio.removeAttribute("src");
@@ -469,6 +488,12 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
 
   audio.addEventListener("ended", () => {
     if (!srcIsCurrent()) return;
+    // Guard against stale 'ended' from the old chunk after a cross-chunk seek.
+    // seekTo() bumps seekToken whenever it takes ownership of playback by
+    // switching away from the current chunk.  The value captured here at
+    // handler-dispatch time will differ from the module-level seekToken if
+    // that happened — so we bail and let the seek drive the next chunk itself.
+    if (currentChunkSeekToken !== seekToken) return;
     const next = currentChunk + 1;
     if (next < chunkCount) {
       if (chunks[next]?.ready) {
@@ -573,17 +598,26 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
       }
       if (wantPlay && audio.paused) audio.play().then(() => setStatus("playing")).catch(() => {});
     } else if (chunks[c]?.ready) {
+      // AUTHORITATIVELY take over playback: stop the old chunk so it cannot
+      // independently reach its end and fire 'ended', which would call
+      // playChunk(currentChunk+1) from offset 0 — the "repeat from chunk start"
+      // bug.  Bumping seekToken invalidates any already-dispatched 'ended'
+      // events from the old chunk that are still in the event queue.
+      audio.pause();
+      seekToken++;
       pendingSeekOffset = offset;
       playChunk(c, wantPlay);
     } else {
-      // Chunk not synthesized yet — park the seek; probeChunk will apply it
-      // once the chunk's metadata loads.  Still update the seek bar so that
-      // a second rapid press reads the correct position and accumulates.
-      // Raise seekingAhead so timeupdate from the old chunk doesn't revert
-      // the committed position while we wait.
+      // Chunk not synthesized yet — park the seek.  The old chunk must be
+      // stopped immediately: if it plays to its end, the 'ended' handler would
+      // advance to currentChunk+1 independently, ignoring pendingSeekChunk.
+      // Bumping seekToken additionally invalidates any 'ended' already in-flight.
+      audio.pause();
+      seekToken++;
       pendingSeekChunk = c;
       pendingSeekOffset = offset;
       seekingAhead = true;
+      // Keep status as-is (playing/paused) — probeChunk resolution will resume.
     }
     setElapsed(target);
   }
