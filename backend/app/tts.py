@@ -151,6 +151,22 @@ _CAPTION_SILENCE_SAMPLES = 24000  # 1.0 s × 24 000 Hz
 # voice_id uses only letters/digits/underscore (no pipe); || is the separator.
 _VOICE_TAG_RE = re.compile(r"^__VOICE:([A-Za-z0-9_]+)\|\|(.+)$", re.DOTALL)
 
+# Tokenizer for _chunks_for: splits input text into labelled tokens so that
+# voice-tag boundaries are ALWAYS honoured regardless of how many tagged
+# segments appear between two pause sentinels (Issue #20).
+# The pattern captures three alternations in this priority order:
+#   group 1 — a pause sentinel (__HEADING_PAUSE__ or __CAPTION_PAUSE__)
+#   group 2+3 — a voice-tagged segment: __VOICE:<id>|| followed by text up to
+#               the next special marker (sentinel or next __VOICE: tag)
+#   group 4 — plain prose (everything else up to the next special marker)
+# We use re.DOTALL so newlines are treated as ordinary chars within prose.
+_NARR_TOKEN_RE = re.compile(
+    r"(__HEADING_PAUSE__|__CAPTION_PAUSE__)"          # group 1: silence sentinel
+    r"|__VOICE:([A-Za-z0-9_]+)\|\|((?:(?!__HEADING_PAUSE__|__CAPTION_PAUSE__|__VOICE:).)+)"  # groups 2,3: tagged
+    r"|((?:(?!__HEADING_PAUSE__|__CAPTION_PAUSE__|__VOICE:).)+)",                             # group 4: plain prose
+    re.DOTALL,
+)
+
 HEADING_VOICE = "af_bella"
 CAPTION_VOICE = "af_sky"
 
@@ -519,50 +535,35 @@ class TTSService:
         extraction.py for headings and captions are split into phoneme-aware
         sub-chunks, each retaining its voice tag prefix so that
         ``_synth_one_chunk_wav`` can route to the correct kokoro voice (Issue #15).
+
+        Fix for Issue #20: the tokenizer (_NARR_TOKEN_RE) splits on BOTH
+        sentinels AND ``__VOICE:`` tag boundaries in a single pass.  Previously
+        the loop only split on sentinels, so a "before" segment between two
+        sentinels could contain multiple ``__VOICE:`` tags — the regex would
+        only strip the outermost tag and the inner tag text was passed verbatim
+        to synthesis, causing the literal string "voice af_bella …" to be spoken.
         """
         ckey = hashlib.sha256(text.encode("utf-8")).hexdigest()
         chunks = self._chunk_list_cache.get(ckey)
         if chunks is None:
-            # Tokenise the text into a flat list of raw items: either a sentinel
-            # string or a (possibly voice-tagged) prose segment.  We do a single
-            # linear pass, splitting on BOTH sentinel types.
-            _SENT_HEADING = _HEADING_PAUSE_SENTINEL
-            _SENT_CAPTION = _CAPTION_PAUSE_SENTINEL
-            _ALL_SENTINELS = (_SENT_HEADING, _SENT_CAPTION)
-
-            # Build ordered list of (item, is_sentinel) pairs.
-            raw_items: list[tuple[str, bool]] = []
-            # We split the full text on the first sentinel found, recurse on
-            # the right part — effectively a multi-pattern split preserving order.
-            remainder = text
-            while remainder:
-                # Find the earliest sentinel.
-                best_pos = len(remainder)
-                best_sent = ""
-                for sent in _ALL_SENTINELS:
-                    pos = remainder.find(sent)
-                    if pos != -1 and pos < best_pos:
-                        best_pos = pos
-                        best_sent = sent
-                if best_sent:
-                    before = remainder[:best_pos]
-                    if before:
-                        raw_items.append((before, False))
-                    raw_items.append((best_sent, True))
-                    remainder = remainder[best_pos + len(best_sent):]
-                else:
-                    raw_items.append((remainder, False))
-                    break
-
             chunks = []
-            for item, is_sentinel in raw_items:
-                if is_sentinel:
-                    chunks.append(item)
-                    continue
-                # Check for a voice tag on this segment.
-                m = _VOICE_TAG_RE.match(item.strip())
-                if m:
-                    voice_id, prose = m.group(1), m.group(2)
+
+            # Single-pass tokenisation via _NARR_TOKEN_RE.
+            # Each match is one of:
+            #   group 1 non-None → silence sentinel
+            #   group 2+3 non-None → voice-tagged segment (voice_id=g2, prose=g3)
+            #   group 4 non-None → plain prose
+            for tok in _NARR_TOKEN_RE.finditer(text):
+                g1, g2, g3, g4 = tok.group(1), tok.group(2), tok.group(3), tok.group(4)
+
+                if g1:
+                    # Silence sentinel — emit verbatim, no synthesis.
+                    chunks.append(g1)
+
+                elif g2 is not None:
+                    # Voice-tagged segment.  g3 is the prose AFTER the || .
+                    # Strip any surrounding whitespace (newlines from "\n\n" joins).
+                    prose = g3.strip()
                     cleaned = _preprocess_for_tts(prose)
                     if cleaned.strip():
                         sub = _split_into_chunks(
@@ -573,9 +574,11 @@ class TTSService:
                         # Re-attach voice tag to every sub-chunk so the voice
                         # choice is deterministic per cache entry.
                         for sc in sub:
-                            chunks.append(f"__VOICE:{voice_id}||{sc}")
-                else:
-                    cleaned = _preprocess_for_tts(item)
+                            chunks.append(f"__VOICE:{g2}||{sc}")
+
+                elif g4:
+                    # Plain prose.
+                    cleaned = _preprocess_for_tts(g4)
                     if cleaned.strip():
                         sub = _split_into_chunks(
                             cleaned,
