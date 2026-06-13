@@ -219,3 +219,46 @@ The relative-seek buttons keep breaking because a page is played as MANY separat
 The correct fix: keep the fast chunk-by-chunk start, but drive playback through the **Web Audio API** — decode each chunk into an AudioBuffer placed on ONE continuous timeline owned by us. Seeking = jump our own playhead clock to T and reschedule from the right buffer → exact, no file-stitching races. `decodeAudioData` handles the TTS's WAV directly, so NO backend change is needed. (MediaSource is out: browsers don't accept raw WAV via MSE.)
 
 Scope: a real rewrite of the narration playback engine in `narration-panel.ts` (decode/schedule buffers, gapless chunk advance, pause/resume, speed, page-advance). Keep the existing +/- buttons; they become trivial native seeks. Verify by watching real audio play continuously through several seeks (incl. right after start before buffering). Do NOT start until explicitly requested; branch off master, isolated.
+
+---
+
+## Round 6 — UI/UX overhaul (2026-06-14)
+
+> **Hard constraint for this whole round:** do NOT lose ANY existing control or piece of information — including the "missing OpenAI API key" message. This is a **reorganization / restyle**, not a feature removal. Reorder and restyle only.
+>
+> Note: most of these touch the reader header / control bar / `src/index.html` and overlap heavily, so they are NOT all cleanly parallelizable — group/sequence the header+control-bar ones, keep the panel/AI refactors (`toc-panel.ts`, `summary-panel.ts`) separate.
+
+## 33. Contents as a left slide-in side panel
+`[ ]` feature / UX
+
+The table of contents should be a **left side panel that is closed by default** and opened by clicking an icon (e.g. a list/contents icon). It slides in from the left; click again / a close affordance hides it. Keep the existing TOC tree behavior (#11) and active-page highlight (#1) inside it. Files: `src/render/toc-panel.ts`, `src/index.html`, `src/main.ts`.
+
+## 34. AI Companion as a right slide-in side panel
+`[ ]` feature / UX
+
+Same treatment for the AI Companion ("ask/summarize") panel: a **right side panel, closed by default**, opened via an icon. Files: `src/render/summary-panel.ts`, `src/index.html`, `src/main.ts`.
+
+## 35. AI Companion panel — UI/UX refactor
+`[ ]` bug / UX
+
+The AI Companion panel itself looks like a mess — everything is written in one block with no rows, grouping, or color. Refactor it into a clean, well-structured UI (clear rows/sections, sensible spacing and color/hierarchy). **Keep every part**, including the missing-API-key message (it's important) — just present it properly. Files: `src/render/summary-panel.ts`.
+
+## 36. Browser-style search (Ctrl+F to open, ESC to close)
+`[ ]` feature / UX
+
+The search box + up/down (prev/next match) buttons should NOT be always visible. They appear only when **Ctrl/Cmd+F** is pressed and disappear on **ESC**. Model it on a browser's in-page find bar: a small popup with a text input (empty, or prefilled from the current mouse selection), a match counter (`0/0`, `1/2`, …), up/down arrows to step matches, and an **×** to close. Keep all existing search functionality. Files: `src/render/search-bar.ts`, `src/index.html`, `src/main.ts`.
+
+## 37. Theme + page-color in one icon menu; color swatches; better library picker
+`[ ]` feature / UX
+
+Collapse the Themes control and the PDF page-background control (#28) into a **single button with an icon** (sun/appearance icon) that pops up the options. The page-background choices (**White / Dark / Sepia**) should be **square color swatch buttons, not text** — the current text buttons look bad. The theme picker in the **Library** view should likewise be shown better than plain text. Files: `src/render/theme.ts`, `src/index.html`, `src/render/library.ts`.
+
+## 38. Consolidate the control bar to ~2 rows
+`[ ]` UX
+
+The narration/reader controls currently span ~3 rows. With the panels (#33/#34), search (#36), and appearance (#37) moved out, consolidate to about **1 control row + 1 audio row**. **Do not remove any control** — only reorder/regroup. Files: `src/index.html`, `src/render/narration-panel.ts`.
+
+## 39. Record as a red round record button (icon, not text)
+`[ ]` UX
+
+Replace the text "⏺ Record" with the familiar **round red record button** (no text), with **"Record"** as a tooltip (`title`/`aria-label`). Keep the record range/scope controls reachable. Files: `src/render/narration-panel.ts`, `src/index.html`.
