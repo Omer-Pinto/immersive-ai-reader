@@ -147,6 +147,12 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
   // True between audio.currentTime assignment and the 'seeked' event: suppress
   // timeupdate from firing before the browser applies the seek.
   let seekingInChunk = false;
+  // Authoritative intended global position (page-level seconds).
+  // Updated synchronously by seekTo() and by timeupdate (when not seeking).
+  // relativeSeek() reads this — NOT seek.value / audio.currentTime — so that
+  // rapid consecutive presses accumulate correctly even across chunk boundaries
+  // while an async chunk-switch is in flight.
+  let committedPos = 0;
 
   // ------------------------------------------------------------------
   // UI sync
@@ -274,6 +280,7 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
   }
 
   function setElapsed(t: number): void {
+    committedPos = t;
     elapsedEl.textContent = formatTime(t);
     seek.value = String(t);
   }
@@ -533,10 +540,16 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
   function seekTo(target: number): void {
     // target = page-level seconds
     if (status === "idle") return;
+    // Walk chunks to find which one contains `target`.
+    // Stop as soon as the chunk boundary exceeds target (target is inside this
+    // chunk) OR the chunk's duration is unknown (0 / not yet probed) — in that
+    // case we cannot safely skip past it, so we park the seek here and let
+    // probeChunk complete the job.  Also stop at the last chunk.
     let acc = 0;
     let c = 0;
     for (c = 0; c < chunkCount; c++) {
       const d = chunks[c]?.duration || 0;
+      if (d === 0) break; // unknown duration — can't advance past here
       if (acc + d > target || c === chunkCount - 1) break;
       acc += d;
     }
@@ -577,26 +590,45 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
 
   // Relative seek: move currentTime by delta seconds, clamped to [0, loaded].
   //
-  // Source of truth for current position: `seek.value` (the bar's last committed
-  // value), NOT `audio.currentTime`.  After a cross-chunk seek, `playChunk`
-  // calls `audio.load()` which resets `currentTime` to 0 before `canplay` fires;
-  // if a second button press reads `currentTime` at that moment it sees 0 and
-  // the two presses produce the same target.  `seek.value` is updated
-  // synchronously by `setElapsed()` on every committed seek.
+  // Source of truth for current position: `committedPos` — the last value written
+  // by setElapsed(), updated synchronously on every seekTo() call and on every
+  // timeupdate (when not seeking).
   //
-  // Upper-clamp fix: chunk durations are populated asynchronously by probeChunk.
-  // Before any probe completes, `totalLoaded = 0` — so clamping to `totalLoaded`
-  // collapses every seek to 0.  We therefore only apply the upper clamp when at
-  // least one duration is known (totalLoaded > 0); otherwise we pass the raw
-  // target to seekTo, which clamps against `audio.duration` internally.
+  // Why NOT `seek.value` / `audio.currentTime`:
+  //   - After a cross-chunk seek, `playChunk` calls `audio.load()` which resets
+  //     `currentTime` to 0 before `canplay` fires; reading it on the second press
+  //     would see 0 and both presses would produce the same target.
+  //   - `seek.value` is a string that may transiently lag or be overwritten.
+  //   - `committedPos` is set atomically inside `setElapsed` for every seekTo
+  //     call AND for every timeupdate tick, so two rapid presses always accumulate
+  //     correctly: press-1 writes committedPos=38, press-2 reads 38→48.
+  //
+  // Upper-clamp strategy:
+  //   Apply the upper clamp (to `totalLoaded`) ONLY when we know totalLoaded
+  //   already covers the committed position — i.e., all chunks up to and including
+  //   the one that contains committedPos are probed.  If we are mid-seek into an
+  //   unprobed region (seekingAhead=true) or committedPos > totalLoaded, skip the
+  //   upper clamp so the target can accumulate freely; seekTo will park it as a
+  //   pendingSeekChunk and apply it once the probe completes.
   function relativeSeek(delta: number): void {
     if (status === "idle") return;
-    // Committed position: either the scrub-in-progress value or the seek bar.
-    const currentPos = scrubbing ? scrubValue : parseFloat(seek.value);
+    // Authoritative current position — accumulates across rapid presses.
+    const currentPos = scrubbing ? scrubValue : committedPos;
     let totalLoaded = 0;
-    for (const c of chunks) totalLoaded += c?.duration || 0;
+    let allProbed = true;
+    for (let i = 0; i < chunkCount; i++) {
+      const c = chunks[i];
+      if (!c?.ready) { allProbed = false; break; }
+      totalLoaded += c.duration;
+    }
     const rawTarget = currentPos + delta;
-    const newTarget = totalLoaded > 0
+    // Only apply the upper clamp when ALL chunk durations are known — meaning
+    // totalLoaded is the true maximum.  If any chunk is still unprobed, we
+    // cannot know the real total, so we skip the upper clamp entirely.  seekTo
+    // will park the seek as pendingSeekChunk and apply it once probeChunk fires.
+    // This prevents the second rapid press from snapping back to the last known
+    // chunk boundary when the first press crossed into an unprobed region.
+    const newTarget = (allProbed && totalLoaded > 0)
       ? Math.max(0, Math.min(totalLoaded, rawTarget))
       : Math.max(0, rawTarget);
     seekTo(newTarget);
