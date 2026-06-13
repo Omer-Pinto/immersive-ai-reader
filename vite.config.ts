@@ -1,6 +1,12 @@
 import { defineConfig } from "vite";
 import { resolve } from "path";
 
+// Port + backend proxy target are env-overridable so multiple instances
+// (e.g. parallel worktrees) can run side by side. Defaults preserve the
+// canonical dev setup: frontend :6060 → backend :8200 (see start.sh).
+const DEV_PORT = Number(process.env.VITE_PORT ?? 6060);
+const API_TARGET = process.env.VITE_API_TARGET ?? "http://127.0.0.1:8200";
+
 export default defineConfig({
   root: "src",
   // root is "src", so Vite would otherwise look for .env inside src/.
@@ -15,13 +21,13 @@ export default defineConfig({
     include: ["pdfjs-dist"],
   },
   server: {
-    port: 6060,
+    port: DEV_PORT,
     strictPort: true,
     // Proxy library + narration API to the FastAPI backend (see start.sh).
     // `/api/books/1/file` → `http://127.0.0.1:8200/books/1/file`.
     proxy: {
       "/api": {
-        target: "http://127.0.0.1:8200",
+        target: API_TARGET,
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/api/, ""),
       },
