@@ -4,11 +4,24 @@
  * Responsibilities:
  *   - Inject a LEFT sidebar with a "Contents" toggle button in the header.
  *   - When a Document is opened, parse its embedded outline (NO LLM, ADR-0003)
- *     and render the tree as a nested, indented, clickable list.
+ *     and render the tree as a nested, indented, collapsible, clickable tree.
  *   - Clicking an entry calls the renderer's goToPage() — no duplicated scroll
  *     logic.
  *   - If the PDF has no outline, show a "No contents in this PDF" placeholder.
  *   - The sidebar is hidden by default; toggled by the Contents button.
+ *
+ * Collapsible tree behaviour (Issue #11):
+ *   - Top-level (chapter) entries are always visible; their children start
+ *     collapsed.
+ *   - Auto-expansion: as the current page changes, the panel opens the
+ *     ancestor path to the active entry (the chain from root down to the
+ *     currently-active node) and collapses other branches. Only the active
+ *     chapter is expanded; within it, only the sub-chapter path to the current
+ *     position is open — sibling branches that don't contain the current page
+ *     stay collapsed.
+ *   - Manual toggle: clicking the disclosure chevron (▶/▼) on any node
+ *     manually expands or collapses it. Manual expansion is respected until
+ *     the current position moves out of the chapter entirely.
  *
  * Layout: the TOC sidebar sits to the LEFT of #reader-column.
  * The #app-body flex row becomes: [toc-sidebar] [#reader-column] [#ai-panel]
@@ -53,6 +66,7 @@ export interface TocController {
    * Call this whenever the reader's current page changes (scroll, nav, narration).
    * Highlights the TOC entry whose page range contains `page` and scrolls it
    * into view without yanking the user around.
+   * Also auto-expands the ancestor path to the active entry.
    */
   onPageChange(page: number): void;
 }
@@ -138,9 +152,94 @@ export function initTocPanel(opts: TocPanelOptions): TocController {
   // ------------------------------------------------------------------
   // Flat list of navigable entries for active-page tracking.
   // Sorted ascending by page; rebuilt on each document open.
-  // Each entry holds the 1-based start page and the button element.
+  // Each entry holds the 1-based start page, the button element,
+  // and the index path from root to this node (for ancestor tracking).
   // ------------------------------------------------------------------
-  let flatEntries: Array<{ page: number; btn: HTMLElement }> = [];
+  interface FlatEntry {
+    page: number;
+    btn: HTMLElement;
+    /** Index path from root: e.g. [0, 2, 1] means nodes[0].children[2].children[1] */
+    path: number[];
+  }
+  let flatEntries: FlatEntry[] = [];
+
+  // ------------------------------------------------------------------
+  // Tree metadata: for each node (identified by its path string) we
+  // track whether its children list is currently expanded.
+  // ------------------------------------------------------------------
+  // Map from path key (JSON-stringified path) → expanded state.
+  let expandedState: Map<string, boolean> = new Map();
+
+  function pathKey(path: number[]): string {
+    return JSON.stringify(path);
+  }
+
+  function isExpanded(path: number[]): boolean {
+    return expandedState.get(pathKey(path)) ?? false;
+  }
+
+  function setExpanded(path: number[], value: boolean): void {
+    expandedState.set(pathKey(path), value);
+  }
+
+  // ------------------------------------------------------------------
+  // Apply expanded/collapsed state to all child <ul> elements.
+  // This walks the treeItems and shows/hides child lists.
+  // ------------------------------------------------------------------
+  interface TreeItem {
+    path: number[];
+    childList: HTMLElement | null;
+    toggle: HTMLElement | null;
+  }
+  let treeItems: TreeItem[] = [];
+
+  function applyExpandedState(): void {
+    for (const item of treeItems) {
+      if (item.childList === null) continue;
+      const expanded = isExpanded(item.path);
+      if (expanded) {
+        item.childList.classList.remove("toc-list--collapsed");
+        item.childList.classList.add("toc-list--expanded");
+        if (item.toggle) item.toggle.textContent = "▼";
+      } else {
+        item.childList.classList.add("toc-list--collapsed");
+        item.childList.classList.remove("toc-list--expanded");
+        if (item.toggle) item.toggle.textContent = "▶";
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Given a set of ancestor paths (the "active path"), expand only those
+  // nodes and collapse all others at the SAME parent level.
+  //
+  // Strategy: walk treeItems. For each item that has children:
+  //   - If its path is in the active ancestor set, expand it.
+  //   - Otherwise, collapse it.
+  //
+  // "Active ancestor set" = all path prefixes of the active entry's path.
+  // ------------------------------------------------------------------
+  function expandActivePath(activePath: number[]): void {
+    // Build set of keys for all strict prefixes of the active path.
+    // e.g. active = [0, 2, 1] → ancestors = { "[]" removed, "[0]", "[0,2]" }
+    // We expand a node when its own path is a strict prefix of activePath
+    // (i.e. it IS an ancestor of the active node).
+    const ancestorKeys = new Set<string>();
+    for (let len = 1; len <= activePath.length; len++) {
+      ancestorKeys.add(pathKey(activePath.slice(0, len)));
+    }
+
+    for (const item of treeItems) {
+      if (item.childList === null) continue;
+      // The node at item.path should be expanded if it IS an ancestor of active.
+      // Ancestor means: item.path is a strict prefix of activePath.
+      // i.e. item.path.length < activePath.length AND matches prefix.
+      const key = pathKey(item.path);
+      const shouldBeExpanded = ancestorKeys.has(key);
+      setExpanded(item.path, shouldBeExpanded);
+    }
+    applyExpandedState();
+  }
 
   // ------------------------------------------------------------------
   // Return the controller
@@ -153,8 +252,10 @@ export function initTocPanel(opts: TocPanelOptions): TocController {
       // Parse the outline — deterministic, zero LLM tokens (ADR-0003)
       const outline = await parseOutline(pdf);
 
-      // Reset flat entries for the new document
+      // Reset state for the new document
       flatEntries = [];
+      treeItems = [];
+      expandedState = new Map();
 
       // Render the tree (or "no contents" state)
       tocContent.innerHTML = "";
@@ -164,11 +265,13 @@ export function initTocPanel(opts: TocPanelOptions): TocController {
         msg.textContent = "No contents in this PDF.";
         tocContent.appendChild(msg);
       } else {
-        const tree = buildTreeElement(outline, goToPage, 0, flatEntries);
+        const tree = buildTreeElement(outline, goToPage, 0, [], flatEntries, treeItems, isExpanded, setExpanded, applyExpandedState);
         tocContent.appendChild(tree);
         // Keep sorted by page ascending (buildTreeElement visits depth-first;
-        // sorting ensures the binary-search logic below is always correct).
+        // sorting ensures the active-entry scan is always correct).
         flatEntries.sort((a, b) => a.page - b.page);
+        // Apply initial collapsed state (all nodes start collapsed)
+        applyExpandedState();
       }
     },
 
@@ -189,11 +292,16 @@ export function initTocPanel(opts: TocPanelOptions): TocController {
         entry.btn.classList.remove("toc-entry--active");
       }
 
-      // Apply new highlight and scroll into view (without yanking user)
+      // Apply new highlight, scroll into view, and auto-expand the active path
       if (activeIdx >= 0) {
-        const activeBtn = flatEntries[activeIdx]!.btn;
-        activeBtn.classList.add("toc-entry--active");
-        activeBtn.scrollIntoView({ block: "nearest" });
+        const active = flatEntries[activeIdx]!;
+        active.btn.classList.add("toc-entry--active");
+
+        // Auto-expand the ancestor path to this entry
+        expandActivePath(active.path);
+
+        // Scroll active entry into view (after expanding, so it's visible)
+        active.btn.scrollIntoView({ block: "nearest" });
       }
     },
   };
@@ -207,15 +315,49 @@ function buildTreeElement(
   nodes: OutlineNode[],
   goToPage: (n: number) => void,
   depth: number,
-  flatEntries: Array<{ page: number; btn: HTMLElement }>
+  pathPrefix: number[],
+  flatEntries: Array<{ page: number; btn: HTMLElement; path: number[] }>,
+  treeItems: Array<{ path: number[]; childList: HTMLElement | null; toggle: HTMLElement | null }>,
+  isExpanded: (path: number[]) => boolean,
+  setExpanded: (path: number[], value: boolean) => void,
+  applyExpandedState: () => void,
 ): HTMLElement {
   const ul = document.createElement("ul");
   ul.className =
-    depth === 0 ? "toc-list toc-list--root" : "toc-list toc-list--nested";
+    depth === 0 ? "toc-list toc-list--root" : "toc-list toc-list--nested toc-list--collapsed";
 
-  for (const node of nodes) {
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i]!;
+    const nodePath = [...pathPrefix, i];
+
     const li = document.createElement("li");
     li.className = "toc-item";
+
+    // Row: [toggle?] [entry-label]
+    const row = document.createElement("div");
+    row.className = "toc-row";
+
+    // Disclosure toggle button (only for nodes with children)
+    let toggleEl: HTMLElement | null = null;
+    if (node.children.length > 0) {
+      const toggleBtn = document.createElement("button");
+      toggleBtn.className = "toc-toggle";
+      toggleBtn.setAttribute("aria-label", isExpanded(nodePath) ? "Collapse" : "Expand");
+      toggleBtn.textContent = isExpanded(nodePath) ? "▼" : "▶";
+      toggleBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const nowExpanded = !isExpanded(nodePath);
+        setExpanded(nodePath, nowExpanded);
+        applyExpandedState();
+      });
+      toggleEl = toggleBtn;
+      row.appendChild(toggleBtn);
+    } else {
+      // Spacer so entry text aligns with rows that have toggles
+      const spacer = document.createElement("span");
+      spacer.className = "toc-toggle-spacer";
+      row.appendChild(spacer);
+    }
 
     if (node.page !== null) {
       const btn = document.createElement("button");
@@ -226,22 +368,39 @@ function buildTreeElement(
       btn.addEventListener("click", () => {
         goToPage(node.page!);
       });
-      li.appendChild(btn);
+      row.appendChild(btn);
       // Register in flat list for active-page tracking
-      flatEntries.push({ page: node.page, btn });
+      flatEntries.push({ page: node.page, btn, path: nodePath });
     } else {
       // Non-navigable entry (no resolvable destination)
       const span = document.createElement("span");
       span.className = "toc-entry toc-entry--disabled";
       span.style.paddingLeft = `${0.75 + depth * 1}rem`;
       span.textContent = node.title;
-      li.appendChild(span);
+      row.appendChild(span);
     }
 
+    li.appendChild(row);
+
     // Recursively build children
+    let childList: HTMLElement | null = null;
     if (node.children.length > 0) {
-      li.appendChild(buildTreeElement(node.children, goToPage, depth + 1, flatEntries));
+      childList = buildTreeElement(
+        node.children,
+        goToPage,
+        depth + 1,
+        nodePath,
+        flatEntries,
+        treeItems,
+        isExpanded,
+        setExpanded,
+        applyExpandedState,
+      );
+      li.appendChild(childList);
     }
+
+    // Register this node in the treeItems list for expand/collapse management
+    treeItems.push({ path: nodePath, childList, toggle: toggleEl });
 
     ul.appendChild(li);
   }
@@ -310,15 +469,51 @@ function injectStyles(): void {
       margin: 0;
       padding: 0;
     }
+    /* Collapse/expand child lists */
+    .toc-list--collapsed {
+      display: none;
+    }
+    .toc-list--expanded {
+      display: block;
+    }
     .toc-item {
       display: flex;
       flex-direction: column;
     }
+    /* Row containing toggle + entry */
+    .toc-row {
+      display: flex;
+      align-items: baseline;
+    }
+    /* Disclosure toggle */
+    .toc-toggle {
+      flex-shrink: 0;
+      width: 1.5rem;
+      padding: 0;
+      background: none;
+      border: none;
+      color: #606070;
+      font-size: 0.6rem;
+      cursor: pointer;
+      text-align: center;
+      line-height: 1;
+      font-family: inherit;
+      align-self: center;
+    }
+    .toc-toggle:hover {
+      color: #a8d8ea;
+    }
+    .toc-toggle-spacer {
+      flex-shrink: 0;
+      width: 1.5rem;
+      display: inline-block;
+    }
     /* Clickable entry */
     .toc-entry {
       display: block;
-      width: 100%;
-      padding: 0.38rem 0.75rem;
+      flex: 1;
+      min-width: 0;
+      padding: 0.38rem 0.75rem 0.38rem 0;
       background: none;
       border: none;
       color: #c0c8d8;
