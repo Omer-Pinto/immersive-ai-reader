@@ -14,6 +14,23 @@ Full-stack, local-first (ADR-0008):
 
 Run both with **`./start.sh`** (backend in background + Vite in foreground). Backend deps: `backend/.venv` (`pip install -r backend/requirements.txt`); the kokoro model files (`kokoro-v1.0.onnx`, `voices-v1.0.bin`, gitignored) are symlinked from the sibling repo. Backend tests: `backend/.venv/bin/python -m pytest -m "not slow"` (slow = real synthesis). Frontend: `npm test` (Vitest) + `npm run test:e2e` (Playwright). Verify real interactions in-browser, don't trust green tests.
 
+## Parallel multi-agent workflow (how we ship batches of fixes)
+
+The task list lives in **`open_issues.md`** (repo root): a running, numbered list of features/bugs with `[ ]` open / `[~]` in-progress / `[x]` done. The user appends to it; it is the source of truth for what to do.
+
+To execute a batch, use **git worktrees + parallel expert sub-agents** against a **designated integration branch** (the "test main" the user picks, e.g. `enhance_reader`), kept separate from `master`/6060:
+
+1. **Integration branch in its own worktree**, created OUTSIDE the repo (sibling dir) so `master`/6060 stays untouched. Run it on **dedicated ports (never 6060/8200)** via `./start-instance.sh <BACKEND_PORT> <FRONTEND_PORT>` (vite.config reads `VITE_PORT`/`VITE_API_TARGET`; the kokoro model path is wired by that script). Convention so far: integration on **6160/8260**.
+2. **One feature worktree per independent task**, branched off the integration branch, assigned to an **expert sub-agent** (`typescript-pro`, `python-pro`, `ui-designer`, …). Split tasks so **no two agents touch the same file** — that's the only hard constraint for safe parallelism.
+3. As each agent finishes: merge its branch into the integration branch, **gate it** (`npm run build`, `npm test`, backend `pytest -m "not slow"`), then **verify the REAL behavior in a browser** (Playwright/MCP) — do NOT trust green tests or UI numbers (e.g. the narration seek-bar value lied; verify the actual audio). Prune the feature worktree (keep the branch).
+4. Keep `open_issues.md` **canonical on `master`** (update statuses there; don't let agents edit it). Merge the integration branch → `master` (and restart 6060) **only after the user tests** on the integration port.
+
+Gotchas learned the hard way: kill instances by **exact port** (`lsof -ti tcp:PORT | xargs kill`), never broad `pkill` (it killed the user's 6060); sub-agents sometimes claim they committed but didn't — verify with `git log`; `git add -A` can stage the `backend/.venv` symlink (gitignored); `nohup` instances can die when the launching shell session ends (relaunch with `nohup … </dev/null & disown`).
+
+**Deferred standalone experiments** (own branch, off `master`, NOT mixed into round work) are tracked in `open_issues.md`: **#31** (code-narration rework) and **#32** (Web Audio seek rewrite). Don't start them unless asked.
+
+To kick off a new batch, tell the agent: *"spawn worktrees as in CLAUDE.md with `<branch>` as the integration branch to merge into."*
+
 ## Agent skills
 
 ### Issue tracker
