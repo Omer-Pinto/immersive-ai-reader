@@ -1,17 +1,19 @@
 /**
- * E2E tests — in-app text search (issue #8).
+ * E2E tests — in-app text search (issue #8, updated for #36 browser-style find bar).
  *
  * Fixture: paragraphs.pdf — 1 page, 4 paragraphs containing "Alpha", "Beta",
  * "Gamma", "Delta".
  * Also: three-pages.pdf — 3 pages, each containing "page N" and "content".
  *
  * Acceptance criteria:
- *   - Search box is present in the header
+ *   - Search bar is HIDDEN by default; Ctrl/Cmd+F opens it as a floating popup
  *   - Ctrl/Cmd+F focuses the in-app search box (browser find prevented)
  *   - Searching finds matches → match count appears ("1 / 2")
- *   - The typed query stays visible in the always-present search box
+ *   - Non-empty query with no results shows "0 / 0"
+ *   - The typed query stays visible in the search box while it is open
  *   - Next/Prev cycle through matches and scroll to each page
  *   - A yellow highlight element appears over the page for the current match
+ *   - ESC and × button hide the bar and clear state
  *   - All existing reader/TOC/layout tests stay green (covered by those specs)
  *
  * Note: the old floating results list was removed (it rendered unreadably in a
@@ -44,12 +46,27 @@ async function openDocument(
 }
 
 // ------------------------------------------------------------------
-// Helper: type a query into the search box and wait for results
+// Helper: open the find bar via Ctrl/Cmd+F (cross-platform)
+// ------------------------------------------------------------------
+async function openFindBar(page: import("@playwright/test").Page): Promise<void> {
+  // Try Meta+F first (macOS); fall back behaviour is handled by the app —
+  // both Ctrl+F and Meta+F call openSearch(). Playwright on all platforms
+  // accepts both; we use Control+f to be CI-safe.
+  await page.keyboard.press("Control+f");
+  // Bar should now be open
+  await expect(page.locator("#search-bar")).toHaveClass(/search-bar--open/, {
+    timeout: 2_000,
+  });
+}
+
+// ------------------------------------------------------------------
+// Helper: open the find bar, then type a query and wait for results
 // ------------------------------------------------------------------
 async function typeQuery(
   page: import("@playwright/test").Page,
   query: string
 ): Promise<void> {
+  await openFindBar(page);
   await page.locator("#search-input").fill(query);
   // Wait for debounce + search to complete
   await page.waitForTimeout(500);
@@ -69,8 +86,16 @@ async function showReader(page: import("@playwright/test").Page): Promise<void> 
 // ------------------------------------------------------------------
 
 test.describe("Search bar — presence", () => {
-  test("search input is present in the header", async ({ page }) => {
+  test("search bar is present in the DOM but hidden by default", async ({ page }) => {
     await showReader(page);
+    // The container exists in DOM but must NOT be visible until Ctrl+F
+    await expect(page.locator("#search-bar")).toBeAttached();
+    await expect(page.locator("#search-bar")).not.toHaveClass(/search-bar--open/);
+  });
+
+  test("search input is visible after opening with Ctrl+F", async ({ page }) => {
+    await showReader(page);
+    await openFindBar(page);
     await expect(page.locator("#search-input")).toBeVisible();
   });
 
@@ -78,6 +103,7 @@ test.describe("Search bar — presence", () => {
     page,
   }) => {
     await page.goto("/");
+    await openFindBar(page);
     await expect(page.locator("#search-prev")).toBeDisabled();
     await expect(page.locator("#search-next")).toBeDisabled();
   });
@@ -96,18 +122,25 @@ test.describe("Search bar — presence", () => {
 // ------------------------------------------------------------------
 
 test.describe("Search bar — Ctrl/Cmd+F intercept", () => {
-  test("Ctrl+F focuses the in-app search input", async ({ page }) => {
+  test("Ctrl+F opens the bar and focuses the in-app search input", async ({ page }) => {
     await showReader(page);
     // Press Ctrl+F (Command+F on Mac)
     await page.keyboard.press("Control+f");
+    // The bar must be open
+    await expect(page.locator("#search-bar")).toHaveClass(/search-bar--open/, {
+      timeout: 2_000,
+    });
     // The active element should be the search input
     const activeId = await page.evaluate(() => document.activeElement?.id);
     expect(activeId).toBe("search-input");
   });
 
-  test("Meta+F (Cmd+F) focuses the in-app search input", async ({ page }) => {
+  test("Meta+F (Cmd+F) opens the bar and focuses the in-app search input", async ({ page }) => {
     await showReader(page);
     await page.keyboard.press("Meta+f");
+    await expect(page.locator("#search-bar")).toHaveClass(/search-bar--open/, {
+      timeout: 2_000,
+    });
     const activeId = await page.evaluate(() => document.activeElement?.id);
     expect(activeId).toBe("search-input");
   });
@@ -139,9 +172,9 @@ test.describe("Search bar — results", () => {
     expect(countText).toMatch(/\d+\s*\/\s*2/);
   });
 
-  test("a query not in the document shows 'No matches'", async ({ page }) => {
+  test("a query not in the document shows '0 / 0'", async ({ page }) => {
     await typeQuery(page, "xyzzy_nonexistent");
-    await expect(page.locator("#search-count")).toHaveText("No matches");
+    await expect(page.locator("#search-count")).toHaveText("0 / 0");
   });
 
   test("the typed query stays visible in the search box after searching", async ({
@@ -305,7 +338,7 @@ test.describe("Search bar — yellow highlight overlay", () => {
       timeout: 5_000,
     });
 
-    // Change query
+    // Change query (bar is already open)
     await page.locator("#search-input").fill("Beta");
     await page.waitForTimeout(500);
     // Still should have a highlight (for Beta now)
@@ -316,16 +349,18 @@ test.describe("Search bar — yellow highlight overlay", () => {
 });
 
 // ------------------------------------------------------------------
-// Close button
+// Close button and ESC key
 // ------------------------------------------------------------------
 
 test.describe("Search bar — close", () => {
-  test("close button clears the query, count and highlights", async ({ page }) => {
+  test("close button clears the query, count, highlights, and hides the bar", async ({ page }) => {
     await openDocument(page, paragraphsFixture, "Page 1 of 1");
     await typeQuery(page, "Alpha");
     await expect(page.locator("#search-count")).toHaveText(/\d+\s*\/\s*\d+/);
 
     await page.locator("#search-close").click();
+    // Bar should be hidden
+    await expect(page.locator("#search-bar")).not.toHaveClass(/search-bar--open/);
     // Input should be empty
     await expect(page.locator("#search-input")).toHaveValue("");
     // Count cleared and highlights removed
@@ -336,12 +371,25 @@ test.describe("Search bar — close", () => {
     await expect(page.locator("#search-next")).toBeDisabled();
   });
 
-  test("Escape key closes the search", async ({ page }) => {
+  test("Escape key closes and hides the search bar", async ({ page }) => {
     await openDocument(page, paragraphsFixture, "Page 1 of 1");
     await typeQuery(page, "Alpha");
     await page.locator("#search-input").press("Escape");
+    // Bar should be hidden
+    await expect(page.locator("#search-bar")).not.toHaveClass(/search-bar--open/);
     await expect(page.locator("#search-input")).toHaveValue("");
     await expect(page.locator("#search-count")).toHaveText("");
+  });
+
+  test("Ctrl+F re-opens the bar after it was closed", async ({ page }) => {
+    await showReader(page);
+    // Open, then close
+    await openFindBar(page);
+    await page.locator("#search-close").click();
+    await expect(page.locator("#search-bar")).not.toHaveClass(/search-bar--open/);
+    // Re-open
+    await openFindBar(page);
+    await expect(page.locator("#search-input")).toBeVisible();
   });
 });
 
