@@ -178,3 +178,142 @@ def test_synthesize_heading_sentinel_adds_longer_pause(tmp_path: Path) -> None:
     assert diff >= _HEADING_SILENCE_SAMPLES - _SILENCE_SAMPLES, (
         f"Expected difference >= {_HEADING_SILENCE_SAMPLES - _SILENCE_SAMPLES}, got {diff}"
     )
+
+
+# ---------------------------------------------------------------------------
+# Issue #15 — bigger pauses + distinct voices
+# ---------------------------------------------------------------------------
+
+from app.tts import (
+    CAPTION_VOICE,
+    HEADING_VOICE,
+    _CAPTION_PAUSE_SENTINEL,
+    _CAPTION_SILENCE_SAMPLES,
+    _VOICE_TAG_RE,
+)
+
+
+def test_heading_silence_is_at_least_1_second() -> None:
+    """Heading pause must be >= 1.0 s (24 000 samples at 24 kHz)."""
+    assert _HEADING_SILENCE_SAMPLES >= 24000, (
+        f"Heading silence {_HEADING_SILENCE_SAMPLES} samples < 1.0 s"
+    )
+
+
+def test_caption_silence_is_at_least_1_second() -> None:
+    """Caption pause must be >= 1.0 s (24 000 samples at 24 kHz)."""
+    assert _CAPTION_SILENCE_SAMPLES >= 24000, (
+        f"Caption silence {_CAPTION_SILENCE_SAMPLES} samples < 1.0 s"
+    )
+
+
+def test_caption_sentinel_chunk_returns_silent_wav(tmp_path: Path) -> None:
+    """_synth_one_chunk_wav returns _CAPTION_SILENCE_SAMPLES zeros for caption sentinel."""
+    svc = _make_tts(tmp_path)
+    wav_bytes = svc._synth_one_chunk_wav(_CAPTION_PAUSE_SENTINEL)
+    assert wav_bytes[:4] == b"RIFF"
+    samples, sr = sf.read(io.BytesIO(wav_bytes), dtype="float32")
+    assert sr == 24000
+    assert len(samples) == _CAPTION_SILENCE_SAMPLES, (
+        f"Expected {_CAPTION_SILENCE_SAMPLES} samples, got {len(samples)}"
+    )
+    assert np.all(samples == 0.0), "Caption pause WAV must be silent"
+
+
+def test_chunks_for_preserves_caption_sentinel(tmp_path: Path) -> None:
+    """__CAPTION_PAUSE__ sentinel is preserved as its own chunk entry."""
+    svc = _make_tts(tmp_path)
+    text = (
+        f"Body text before caption.\n\n"
+        f"{_CAPTION_PAUSE_SENTINEL}\n\n"
+        f"__VOICE:af_sky||Figure 1. A diagram.\n\n"
+        f"{_CAPTION_PAUSE_SENTINEL}\n\n"
+        f"Body text after caption."
+    )
+    chunks = svc._chunks_for(text)
+    caption_sentinels = [c for c in chunks if c == _CAPTION_PAUSE_SENTINEL]
+    assert len(caption_sentinels) == 2, (
+        f"Expected 2 caption sentinels, got {len(caption_sentinels)}; chunks: {chunks}"
+    )
+
+
+def test_voice_tag_regex_matches_heading_tagged_chunk() -> None:
+    """_VOICE_TAG_RE correctly parses heading-tagged chunk text."""
+    tagged = f"__VOICE:{HEADING_VOICE}||Title. What Is Language AI?"
+    m = _VOICE_TAG_RE.match(tagged)
+    assert m is not None, f"Regex did not match: {tagged!r}"
+    assert m.group(1) == HEADING_VOICE
+    assert m.group(2) == "Title. What Is Language AI?"
+
+
+def test_voice_tag_regex_matches_caption_tagged_chunk() -> None:
+    """_VOICE_TAG_RE correctly parses caption-tagged chunk text."""
+    tagged = f"__VOICE:{CAPTION_VOICE}||Figure 2-1. Architecture diagram."
+    m = _VOICE_TAG_RE.match(tagged)
+    assert m is not None, f"Regex did not match: {tagged!r}"
+    assert m.group(1) == CAPTION_VOICE
+    assert m.group(2) == "Figure 2-1. Architecture diagram."
+
+
+def test_voice_tag_regex_no_match_for_plain_body() -> None:
+    """_VOICE_TAG_RE does not match plain body text."""
+    assert _VOICE_TAG_RE.match("Plain body text here.") is None
+
+
+def test_chunks_for_heading_chunks_carry_voice_tag(tmp_path: Path) -> None:
+    """Voice-tagged heading text produces chunks with the voice tag retained."""
+    svc = _make_tts(tmp_path)
+    tagged_heading = f"__VOICE:{HEADING_VOICE}||Title. What Is Language AI?"
+    text = f"{tagged_heading}\n\n{_HEADING_PAUSE_SENTINEL}\n\nBody text."
+    chunks = svc._chunks_for(text)
+    tagged_chunks = [c for c in chunks if c.startswith("__VOICE:")]
+    assert tagged_chunks, f"No voice-tagged chunks found; got: {chunks}"
+    for tc in tagged_chunks:
+        m = _VOICE_TAG_RE.match(tc)
+        assert m is not None, f"Tagged chunk did not parse: {tc!r}"
+        assert m.group(1) == HEADING_VOICE
+
+
+def test_synthesize_with_caption_pause_produces_more_audio(tmp_path: Path) -> None:
+    """synthesize() for text with caption sentinels produces longer audio than without."""
+    svc = _make_tts(tmp_path)
+
+    def _mock_synth_caption(chunk_text: str) -> bytes:
+        if chunk_text == _HEADING_PAUSE_SENTINEL:
+            return _silence_wav(_HEADING_SILENCE_SAMPLES)
+        if chunk_text == _CAPTION_PAUSE_SENTINEL:
+            return _silence_wav(_CAPTION_SILENCE_SAMPLES)
+        return _silence_wav(100)
+
+    svc._synth_one_chunk_wav = _mock_synth_caption  # type: ignore[method-assign]
+
+    def _chunks_plain(text: str) -> list[str]:
+        return ["Body before.", "Figure 1. A diagram.", "Body after."]
+
+    def _chunks_with_caption(text: str) -> list[str]:
+        return [
+            "Body before.",
+            _CAPTION_PAUSE_SENTINEL,
+            f"__VOICE:{CAPTION_VOICE}||Figure 1. A diagram.",
+            _CAPTION_PAUSE_SENTINEL,
+            "Body after.",
+        ]
+
+    svc._chunks_for = _chunks_plain  # type: ignore[method-assign]
+    wav_plain = svc.synthesize("body text plain")
+    samples_plain, _ = sf.read(io.BytesIO(wav_plain), dtype="float32")
+
+    svc._chunk_list_cache.clear()
+    svc._chunks_for = _chunks_with_caption  # type: ignore[method-assign]
+    wav_caption = svc.synthesize("body text with caption")
+    samples_caption, _ = sf.read(io.BytesIO(wav_caption), dtype="float32")
+
+    assert len(samples_caption) > len(samples_plain), (
+        f"Expected more audio with caption sentinels ({len(samples_caption)}) "
+        f"than without ({len(samples_plain)})"
+    )
+    extra = len(samples_caption) - len(samples_plain)
+    # Two caption sentinels at 1.0 s each = 48000 samples, minus 2× normal silence
+    assert extra >= 2 * _CAPTION_SILENCE_SAMPLES - 4 * _SILENCE_SAMPLES, (
+        f"Expected extra samples >= {2 * _CAPTION_SILENCE_SAMPLES - 4 * _SILENCE_SAMPLES}, got {extra}"
+    )

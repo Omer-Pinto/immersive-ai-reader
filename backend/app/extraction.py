@@ -40,6 +40,22 @@ import sqlite3
 import pymupdf
 
 # ---------------------------------------------------------------------------
+# TTS sentinel and voice-tag constants (must match tts.py exactly)
+# ---------------------------------------------------------------------------
+# These strings are embedded in narration text so tts.py can insert silence
+# gaps and select alternate voices.  They are defined here as literals to
+# avoid a circular import; tts.py defines the same strings independently.
+
+# Pause sentinels — tts.py maps each to a fixed-length silence WAV.
+_HEADING_PAUSE_SENTINEL = "__HEADING_PAUSE__"   # ~1.1 s gap after a heading
+_CAPTION_PAUSE_SENTINEL = "__CAPTION_PAUSE__"   # ~1.0 s gap around a caption
+
+# Per-segment voice selection — prefix format: __VOICE:<voice_id>||<prose>
+# tts.py synthesizes these sub-chunks with the indicated kokoro voice.
+_HEADING_VOICE = "af_bella"   # clear/authoritative — used for heading text
+_CAPTION_VOICE = "af_sky"     # lighter — used for figure/table caption text
+
+# ---------------------------------------------------------------------------
 # Font classification helpers
 # ---------------------------------------------------------------------------
 
@@ -327,13 +343,17 @@ def extract_narration_text(
       4. Skip footnote blocks (very small body font).
       5. Figure/table caption blocks ARE now included in reading order (Issue #9).
       6. Heading blocks (display font at >11.5pt) are included, announced with
-         "Title. " prefix, and followed by the "__HEADING_PAUSE__" sentinel
-         paragraph so tts.py inserts audible silence before body text (Issue #10).
-      7. Collect remaining text in reading order (blocks are already sorted
+         "Title. " prefix (voice-tagged for af_bella), followed by the
+         "__HEADING_PAUSE__" sentinel (~1.1 s silence before body text) (Issues
+         #10, #15).
+      7. Caption blocks (Figure/Table …) are wrapped in "__CAPTION_PAUSE__"
+         sentinels (~1.0 s silence before and after) and voice-tagged for
+         af_sky so they stand apart from surrounding body text (Issue #15).
+      8. Collect remaining text in reading order (blocks are already sorted
          top-to-bottom by PyMuPDF).
-      8. After collecting all pages, rejoin hyphenated line-breaks.
-      9. Strip residual page-number lines.
-     10. Collapse excessive whitespace.
+      9. After collecting all pages, rejoin hyphenated line-breaks.
+     10. Strip residual page-number lines.
+     11. Collapse excessive whitespace.
     """
     doc = pymupdf.open(pdf_path)
     try:
@@ -369,15 +389,24 @@ def extract_narration_text(
                 if not block_text.strip():
                     continue
 
-                # Heading blocks: announce with "Title. " prefix, emit as their
-                # own sentence-terminated paragraph, then emit the
-                # __HEADING_PAUSE__ sentinel so tts.py inserts an audible
-                # silence gap before the following body text (Issue #10).
+                # Heading blocks: announce with "Title. " prefix, voice-tag for
+                # af_bella, emit as their own sentence-terminated paragraph, then
+                # emit the __HEADING_PAUSE__ sentinel so tts.py inserts ~1.1 s
+                # silence before the following body text (Issues #10, #15).
                 if _block_is_heading(block):
                     heading = _normalize_heading_text(block_text)
                     if heading:
-                        chunks.append(heading)
-                        chunks.append("__HEADING_PAUSE__")
+                        chunks.append(f"__VOICE:{_HEADING_VOICE}||{heading}")
+                        chunks.append(_HEADING_PAUSE_SENTINEL)
+
+                # Caption blocks: wrap in __CAPTION_PAUSE__ sentinels (~1.0 s
+                # silence before and after) and voice-tag for af_sky so they
+                # stand apart from body text (Issue #15).
+                elif _block_is_caption(block):
+                    chunks.append(_CAPTION_PAUSE_SENTINEL)
+                    chunks.append(f"__VOICE:{_CAPTION_VOICE}||{block_text}")
+                    chunks.append(_CAPTION_PAUSE_SENTINEL)
+
                 else:
                     chunks.append(block_text)
 
