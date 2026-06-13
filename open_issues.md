@@ -198,7 +198,13 @@ Non-default themes are mixed: they don't faithfully match the famous schemes the
 
 Adding the book title removed the "Immersive AI Reading Companion" app name — that's the main app name and should stay. Show BOTH the app name and the current book title, laid out nicely. Also there's too much empty space between the Themes button and the search box — fix the header spacing.
 
-## 31. Code narration could be better
-`[~]` acknowledged — improved but not great; revisit (lower priority)
+## 31. Code narration — own experimental effort (PARKED, isolated)
+`[~]` parked — must live on its OWN branch (e.g. `experiment-code-narration`), NOT mixed into `enhance_reader`/round work
 
-Code is now read (slowly, with some symbol expansion) but it's far from perfect. Candidate for a deeper pass later.
+Current state: kokoro TTS reads the real code text verbatim with symbol expansion at 0.72× speed (no comprehension — kokoro is pure TTS, not an LLM).
+
+Decisions from review:
+- **Promising direction (experimental):** a small **local code-capable LLM** that *explains a code block in English* instead of spelling out syntax. Note: this breaks the project's hard "narrate the author's real text, no paraphrasing" rule — so it must be **code-only and opt-in**, and it needs a real model in the loop (not kokoro). Keep it fully isolated from real fixes.
+- Verbatim tweaks (only if we stay verbatim): expand more symbols (`==`, `->`, `=>`, `:`, `[]`, `_`); keep reading calls intelligibly (`f(a, b=1)`→"f of a, b equals 1"); **do NOT add structure/indentation pauses**; **speed UP** — 0.72× is already annoyingly slow.
+
+Do not start until explicitly requested; when started, branch off master, separate from `enhance_reader`.
