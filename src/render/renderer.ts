@@ -39,8 +39,14 @@ const RENDER_MARGIN_PX = 600;
 
 /** A text region the reader marked on the page by dragging a rubber-band box. */
 export interface PageSelection {
-  /** 1-based page the selection lives on. */
+  /** 1-based page where the selection starts (the anchor side). */
   page: number;
+  /**
+   * 1-based page where the selection ends (the focus side).
+   * Equals `page` for single-page selections; greater than `page` when the
+   * selection spans multiple pages.
+   */
+  endPage: number;
   /** The extracted, reading-order text inside the dragged box. */
   text: string;
 }
@@ -616,15 +622,37 @@ export async function initReader(
   // Report the current selection (text + page) on selection changes and keep a
   // persistent overlay in sync. A collapsed selection (e.g. clicking into the
   // question box) is ignored so the painted highlight survives.
+  //
+  // Jerkiness fix: coalesce repaints to one per animation frame. Without this,
+  // every `selectionchange` fires a synchronous `paintSelection()` that mixes
+  // DOM reads (getBoundingClientRect) with DOM writes (appendChild), forcing a
+  // layout reflow on every pointer-move event — causing the "stuck then jumps"
+  // behaviour. By scheduling through rAF we batch the repaint once per frame.
+  let rafPending = false;
   document.addEventListener("selectionchange", () => {
-    const sel = window.getSelection();
-    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return;
-    const page = pageOfNode(sel.anchorNode) ?? pageOfNode(sel.focusNode);
-    if (page === null) return;
-    const text = sel.toString().replace(/\s+/g, " ").trim();
-    if (!text) return;
-    paintSelection(sel.getRangeAt(0), page);
-    selectionCb?.({ page, text });
+    if (rafPending) return;
+    rafPending = true;
+    requestAnimationFrame(() => {
+      rafPending = false;
+      const sel = window.getSelection();
+      if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return;
+
+      const anchorPage = pageOfNode(sel.anchorNode);
+      const focusPage = pageOfNode(sel.focusNode);
+      // Require at least one end to be inside a page slot.
+      const startPage = anchorPage !== null && focusPage !== null
+        ? Math.min(anchorPage, focusPage)
+        : (anchorPage ?? focusPage);
+      if (startPage === null) return;
+      const endPage = anchorPage !== null && focusPage !== null
+        ? Math.max(anchorPage, focusPage)
+        : startPage;
+
+      const text = sel.toString().replace(/\s+/g, " ").trim();
+      if (!text) return;
+      paintSelection(sel.getRangeAt(0), startPage);
+      selectionCb?.({ page: startPage, endPage, text });
+    });
   });
 
   return {

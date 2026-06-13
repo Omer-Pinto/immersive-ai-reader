@@ -164,8 +164,12 @@ export function initSummaryPanel(opts: AiPanelOptions): void {
     if (sel && sel.text.trim()) {
       // Show both ENDS of the pick ("start … end") so you can immediately see
       // exactly where the selection begins and ends — and catch over-capture.
+      // For multi-page selections show the full page range (e.g. "pp.28–29").
+      const pageLabel = sel.endPage > sel.page
+        ? `pp.${sel.page}–${sel.endPage}`
+        : `p.${sel.page}`;
       selectStatus.textContent =
-        `Picked ${sel.text.length} chars on p.${sel.page}: "${endsPreview(sel.text)}"`;
+        `Picked ${sel.text.length} chars on ${pageLabel}: "${endsPreview(sel.text)}"`;
       selectStatus.dataset["picked"] = "true";
     } else {
       selectStatus.textContent = "Highlight text on the page with your cursor to pick it.";
@@ -246,7 +250,10 @@ export function initSummaryPanel(opts: AiPanelOptions): void {
           }
           view?.clearPageMarks();
           windowText = currentSelection.text;
-          showStatus(`${verb(mode)} your selection on p.${currentSelection.page}…`, "info");
+          const actionPageLabel = currentSelection.endPage > currentSelection.page
+            ? `pp.${currentSelection.page}–${currentSelection.endPage}`
+            : `p.${currentSelection.page}`;
+          showStatus(`${verb(mode)} your selection on ${actionPageLabel}…`, "info");
         } else {
           // page
           const numN = parseInt(numNInput.value, 10);
