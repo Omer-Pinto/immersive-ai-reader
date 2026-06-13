@@ -470,6 +470,23 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     setElapsed(target);
   }
 
+  // Relative seek: move currentTime by delta seconds, clamped to [0, loaded].
+  function relativeSeek(delta: number): void {
+    if (status === "idle") return;
+    const currentPageTime = cumulativeBefore(currentChunk) + audio.currentTime;
+    let totalLoaded = 0;
+    for (const c of chunks) totalLoaded += c?.duration || 0;
+    const newTarget = Math.max(0, Math.min(totalLoaded, currentPageTime + delta));
+    seekTo(newTarget);
+  }
+
+  bar.querySelectorAll<HTMLButtonElement>(".narrate-seek-rel").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const delta = parseInt(btn.dataset.delta ?? "0", 10);
+      relativeSeek(delta);
+    });
+  });
+
   // `input` fires continuously during a drag; while dragging we only move the
   // thumb and commit the real seek on pointer-up. A change with no active drag
   // (keyboard arrows / programmatic) seeks immediately.
@@ -535,6 +552,14 @@ function buildBarHTML(): string {
       <span id="narrate-elapsed" class="narrate-time">0:00</span>
       <input id="narrate-seek" class="narrate-seek" type="range" min="0" max="100" step="0.5" value="0" aria-label="Seek narration" />
       <span id="narrate-duration" class="narrate-time">0:00</span>
+      <span class="narrate-seek-btns">
+        <button class="narrate-btn narrate-seek-rel" data-delta="-20" aria-label="Seek back 20 seconds">−20s</button>
+        <button class="narrate-btn narrate-seek-rel" data-delta="-10" aria-label="Seek back 10 seconds">−10s</button>
+        <button class="narrate-btn narrate-seek-rel" data-delta="-5" aria-label="Seek back 5 seconds">−5s</button>
+        <button class="narrate-btn narrate-seek-rel" data-delta="5" aria-label="Seek forward 5 seconds">+5s</button>
+        <button class="narrate-btn narrate-seek-rel" data-delta="10" aria-label="Seek forward 10 seconds">+10s</button>
+        <button class="narrate-btn narrate-seek-rel" data-delta="20" aria-label="Seek forward 20 seconds">+20s</button>
+      </span>
       <label class="narrate-field">Speed
         <select id="narrate-rate" class="narrate-select" aria-label="Playback speed">${speedOptions}</select>
       </label>
@@ -620,6 +645,15 @@ function injectStyles(): void {
       margin-left: auto;
       min-width: 9rem;
       text-align: right;
+    }
+    .narrate-seek-btns {
+      display: flex;
+      gap: 0.2rem;
+    }
+    .narrate-seek-btns .narrate-btn {
+      padding: 0.3rem 0.45rem;
+      font-size: 0.75rem;
+      min-width: 2.4rem;
     }
     .narrate-record-group {
       display: flex;
