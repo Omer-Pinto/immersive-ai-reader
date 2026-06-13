@@ -221,3 +221,105 @@ test.describe("Reader — layout invariants (regression)", () => {
     expect(moved).toBeGreaterThan(0);
   });
 });
+
+/**
+ * Issue #5 regression — multi-page text selection highlight geometry.
+ *
+ * When the user drags across a page boundary the persistent .selection-mark
+ * overlays must be tight glyph-level rects, not full-page-width/height floods.
+ */
+test.describe("Reader — cross-page selection geometry (Issue #5)", () => {
+  test.beforeEach(async ({ page }) => {
+    await page.goto("/");
+    await page.locator("#open-file").setInputFiles(fixturePath);
+    // Wait for page 1 canvas to render and text layer to appear
+    await expect(page.locator(".page-slot:first-child canvas")).toBeVisible({
+      timeout: 15_000,
+    });
+    // Also wait for the text layer on page 1 to be injected
+    await page.locator(".page-slot:first-child .textLayer").waitFor({
+      state: "attached",
+      timeout: 10_000,
+    });
+    // Scroll so that both page 1 and page 2 are accessible
+    await page.locator("#btn-next").click();
+    await page.locator(".page-slot[data-page='2'] canvas").waitFor({
+      state: "visible",
+      timeout: 10_000,
+    });
+    await page.locator(".page-slot[data-page='2'] .textLayer").waitFor({
+      state: "attached",
+      timeout: 10_000,
+    });
+  });
+
+  test("selection-mark overlays are narrower than the page slot after cross-page drag", async ({
+    page,
+  }) => {
+    // Simulate a drag from near the bottom of page 1 to near the top of page 2.
+    // We use evaluate to drive the drag via mouse events so we get the actual
+    // browser selection and trigger our selectionchange → paintSelection path.
+    const result = await page.evaluate(async () => {
+      const slot1 = document.querySelector<HTMLElement>(".page-slot[data-page='1']")!;
+      const slot2 = document.querySelector<HTMLElement>(".page-slot[data-page='2']")!;
+      const tl1 = slot1.querySelector<HTMLElement>(".textLayer");
+      const tl2 = slot2.querySelector<HTMLElement>(".textLayer");
+      if (!tl1 || !tl2) return { error: "no textLayer", marks: [] };
+
+      const r1 = tl1.getBoundingClientRect();
+      const r2 = tl2.getBoundingClientRect();
+      const slotW = slot1.getBoundingClientRect().width;
+
+      // Dispatch pointer/mouse events to simulate a cross-page drag.
+      // Start near the bottom of page 1's text layer, end near the top of page 2's.
+      const startX = r1.left + r1.width / 2;
+      const startY = r1.bottom - 30;
+      const endX = r2.left + r2.width / 2;
+      const endY = r2.top + 30;
+
+      tl1.dispatchEvent(new PointerEvent("pointerdown", { clientX: startX, clientY: startY, bubbles: true }));
+
+      // Build a real Range spanning page 1 end to page 2 start
+      const sel = window.getSelection()!;
+      sel.removeAllRanges();
+      const range = document.createRange();
+      // Use the last text node in page 1's textLayer and first in page 2's
+      const nodes1 = Array.from(tl1.querySelectorAll("span"));
+      const nodes2 = Array.from(tl2.querySelectorAll("span"));
+      if (nodes1.length === 0 || nodes2.length === 0) return { error: "no spans", marks: [], slotW };
+      const lastSpan1 = nodes1[nodes1.length - 1];
+      const firstSpan2 = nodes2[0];
+      range.setStart(lastSpan1, 0);
+      range.setEnd(firstSpan2, firstSpan2.childNodes.length > 0 ? 1 : 0);
+      sel.addRange(range);
+
+      // Trigger selectionchange to fire our handler
+      document.dispatchEvent(new Event("selectionchange"));
+
+      // Give the event loop a tick to process
+      await new Promise(r => setTimeout(r, 50));
+
+      window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+
+      // Collect selection-mark geometry
+      const marks = Array.from(document.querySelectorAll<HTMLElement>(".selection-mark")).map(m => ({
+        w: parseFloat(m.style.width),
+        h: parseFloat(m.style.height),
+      }));
+
+      return { marks, slotW, error: null };
+    });
+
+    // If the PDF fixture has no selectable text layers we skip rather than fail.
+    if (result.error === "no spans" || result.error === "no textLayer") {
+      test.skip(true, `Fixture has no text spans: ${result.error}`);
+      return;
+    }
+
+    // The key assertion: no .selection-mark should be as wide as the page slot.
+    // Before the fix, container-level rects produced marks with width ≈ slotW.
+    for (const mark of result.marks) {
+      expect(mark.w).toBeLessThan(result.slotW * 0.9);
+    }
+  });
+});
