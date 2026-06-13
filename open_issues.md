@@ -170,8 +170,10 @@ Consider adding fuzzy matching to search (there are libraries for this, e.g. Fus
 
 ## Round 5 — testing feedback on `enhance_reader` (2026-06-13)
 
-## 26. Seek buttons STILL broken (4th attempt) — audio repeats / stops
-`[x]` done — browser-verified AUDIO continuity: after a +20 cross-chunk seek, global position climbs monotonically (47→55), never pauses, no backward jump. Root cause: a seek didn't stop the old chunk, so its stale `ended` advanced playback from chunk-start; fixed with a seek-token that invalidates stale `ended`.
+## 26. Seek buttons STILL broken (4th/5th attempt)
+`[~]` REVERTED to simple baseline — proper fix deferred to #32.
+
+Five incremental attempts to make seeking reliable across the streamed per-chunk audio all failed in real use (repeats / stops during playback). Per decision: kept the +/- buttons wired to a basic best-effort relativeSeek, deleted all the cross-chunk spaghetti, and deferred the real fix to the Web Audio rewrite (#32). The buttons work for simple cases; precise cross-chunk seeking awaits #32.
 
 Real symptoms during playback:
 - Skipping +10s makes the narration **repeat the text starting just after the first skip** (it loops back).
@@ -179,7 +181,7 @@ Real symptoms during playback:
 The bug is in the actual chunked-audio playback after a seek (continuity / chunk-advance), NOT the displayed position. Must verify by monitoring real audio over time after a seek — does it play continuously forward from the target without repeating or stopping?
 
 ## 27. Fuzzy search doesn't work — constant results
-`[x]` done — root cause: matched whole sentences at a loose threshold so everything matched. Now a word-token Fuse index, threshold 0.25, globally relevance-sorted.
+`[~]` REVERTED / REMOVED — fuzzy search removed entirely; search is back to exact-only (fuse.js dependency dropped). Can revisit later if wanted.
 
 Fuzzy search returns the same constant results regardless of the query. Either fix it properly (and document how to use it with examples) or remove it entirely.
 
@@ -208,3 +210,12 @@ Decisions from review:
 - Verbatim tweaks (only if we stay verbatim): expand more symbols (`==`, `->`, `=>`, `:`, `[]`, `_`); keep reading calls intelligibly (`f(a, b=1)`→"f of a, b equals 1"); **do NOT add structure/indentation pauses**; **speed UP** — 0.72× is already annoyingly slow.
 
 Do not start until explicitly requested; when started, branch off master, separate from `enhance_reader`.
+
+## 32. Reliable narration seek via a Web Audio timeline (standalone, deferred)
+`[~]` parked — own branch, own effort (like #31), NOT mixed into round work
+
+The relative-seek buttons keep breaking because a page is played as MANY separate per-chunk `<audio>` files stitched together in JS; seeking across them is race-prone (5 failed attempts). Playing a page as one file is a no-go (it would force a ~2-minute wait before narration starts — the chunking exists precisely for fast start).
+
+The correct fix: keep the fast chunk-by-chunk start, but drive playback through the **Web Audio API** — decode each chunk into an AudioBuffer placed on ONE continuous timeline owned by us. Seeking = jump our own playhead clock to T and reschedule from the right buffer → exact, no file-stitching races. `decodeAudioData` handles the TTS's WAV directly, so NO backend change is needed. (MediaSource is out: browsers don't accept raw WAV via MSE.)
+
+Scope: a real rewrite of the narration playback engine in `narration-panel.ts` (decode/schedule buffers, gapless chunk advance, pause/resume, speed, page-advance). Keep the existing +/- buttons; they become trivial native seeks. Verify by watching real audio play continuously through several seeks (incl. right after start before buffering). Do NOT start until explicitly requested; branch off master, isolated.
