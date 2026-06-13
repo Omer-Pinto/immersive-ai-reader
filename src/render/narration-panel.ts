@@ -791,8 +791,8 @@ function injectStyles(): void {
       font-size: 0.85rem;
     }
     .narrate-btn:hover:not(:disabled) { background: var(--border); }
-    .narrate-btn--primary { background: var(--accent2); }
-    .narrate-btn--primary:hover:not(:disabled) { background: var(--accent2-hover); }
+    .narrate-btn--primary { background: var(--accent2); color: var(--accent2-text, #111111); }
+    .narrate-btn--primary:hover:not(:disabled) { background: var(--accent2-hover); color: var(--accent2-text, #111111); }
     .narrate-btn:disabled { opacity: 0.45; cursor: not-allowed; }
     .narrate-field {
       display: flex;

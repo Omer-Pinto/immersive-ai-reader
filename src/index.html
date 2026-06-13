@@ -21,18 +21,24 @@
         --accent:        #a8d8ea;
         --accent2:       #1e7a4d;
         --accent2-hover: #259660;
+        /* Text color on accent2 backgrounds (Play button). Ensures contrast. */
+        --accent2-text:  #ffffff;
         --selection-bg:  rgba(80,140,240,0.45);
-        /* Issue #21: per-theme PDF canvas filter. Dark themes set this to
-           invert(1) hue-rotate(180deg) [+ optional brightness adjustment].
-           Light/paper themes use "none". Midnight Blue default is dark. */
-        --pdf-filter:    invert(1) hue-rotate(180deg);
+        /* Issue #28: PDF page background filter. Controlled by the Page Bg
+           picker (independent of UI theme). Set by main.ts.
+           none = White (natural), invert+hue = Dark, sepia = Warm/Sepia. */
+        --pdf-bg-filter: none;
       }
 
-      /* Issue #21: Apply the per-theme filter to every rendered PDF canvas.
-         This is the ONLY change needed for dark-mode PDF rendering — no JS,
-         no renderer edits. Light themes set --pdf-filter:none in theme.ts. */
+      /* Issue #28: PDF page background. Controlled by the Page Bg picker
+         (independent of theme). Applies a CSS filter to every rendered canvas.
+         The --pdf-bg-filter var is set by main.ts based on the user's choice:
+           White  → none (default)
+           Dark   → invert(1) hue-rotate(180deg)
+           Sepia  → sepia(0.5) brightness(0.95)
+         Default is "none" so pages render naturally until the user changes it. */
       #canvas-container canvas {
-        filter: var(--pdf-filter, none);
+        filter: var(--pdf-bg-filter, none);
       }
 
       *,
@@ -98,27 +104,46 @@
       header {
         flex-shrink: 0;
         width: 100%;
-        padding: 0.75rem 1.5rem;
+        padding: 0.6rem 1.5rem;
         background: var(--surface);
         display: flex;
         align-items: center;
-        gap: 1rem;
+        gap: 0.6rem;
         /* Let the row wrap so the search bar can never be clipped off-screen
            in a narrow reader column (TOC + AI panel both open). */
         flex-wrap: wrap;
       }
-      header h1 {
-        margin: 0;
-        font-size: 1rem;
-        font-weight: 600;
-        color: var(--text-muted);
-        /* Title yields space first — it shrinks and ellipsizes rather than
-           pushing the search controls out of view. */
-        flex: 0 1 auto;
+      /* Issue #30: Title group containing app name + optional book title.
+         Shrinks and ellipsizes before pushing controls off-screen. */
+      #header-title-group {
+        flex: 1 1 0;
         min-width: 0;
+        display: flex;
+        align-items: baseline;
+        gap: 0;
+        overflow: hidden;
+        white-space: nowrap;
+      }
+      #app-name {
+        font-size: 0.9rem;
+        font-weight: 600;
+        color: var(--text);
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+      #book-title-sep {
+        font-size: 0.85rem;
+        color: var(--text-muted);
+        flex-shrink: 0;
+      }
+      #book-title {
+        font-size: 0.85rem;
+        font-weight: 400;
+        color: var(--text-muted);
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
+        min-width: 0;
       }
       label[for="open-file"] {
         cursor: pointer;
@@ -230,9 +255,12 @@
         <div id="reader-column">
           <header>
             <button id="btn-library" aria-label="Back to library">&#8592; Library</button>
-            <!-- Issue #23: book title shown when a book is open.
-                 Populated by main.ts via #book-title. Initially hidden. -->
-            <h1 id="book-title" aria-label="Currently open book" hidden></h1>
+            <!-- Issue #30: App name always visible; book title shown alongside. -->
+            <div id="header-title-group">
+              <span id="app-name">Immersive AI Reading Companion</span>
+              <span id="book-title-sep" hidden> &mdash; </span>
+              <span id="book-title" aria-label="Currently open book" hidden></span>
+            </div>
             <!-- Kept for the renderer's programmatic open path; books open from
                  the Library, so this input is hidden. -->
             <input type="file" id="open-file" accept=".pdf" />
