@@ -58,7 +58,10 @@ const readerView = await initReader(readerColumn, {
       searchController.onDocumentOpen(r.pdfDocument, goToPage);
     }
   },
-  onPositionChange: (page) => persistPosition(page),
+  onPositionChange: (page) => {
+    persistPosition(page);
+    tocController.onPageChange(page);
+  },
 });
 
 initSummaryPanel({

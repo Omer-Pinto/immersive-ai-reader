@@ -48,6 +48,13 @@ export interface TocController {
    * goToPage function (the single scroll authority).
    */
   onDocumentOpen(reader: Reader, goToPage: (n: number) => void): Promise<void>;
+
+  /**
+   * Call this whenever the reader's current page changes (scroll, nav, narration).
+   * Highlights the TOC entry whose page range contains `page` and scrolls it
+   * into view without yanking the user around.
+   */
+  onPageChange(page: number): void;
 }
 
 /**
@@ -66,6 +73,9 @@ export function initTocPanel(opts: TocPanelOptions): TocController {
     // Return a no-op controller if already initialised (idempotency)
     return {
       async onDocumentOpen() {
+        /* no-op */
+      },
+      onPageChange() {
         /* no-op */
       },
     };
@@ -126,6 +136,13 @@ export function initTocPanel(opts: TocPanelOptions): TocController {
   const tocContent = panel.querySelector<HTMLElement>("#toc-content")!;
 
   // ------------------------------------------------------------------
+  // Flat list of navigable entries for active-page tracking.
+  // Sorted ascending by page; rebuilt on each document open.
+  // Each entry holds the 1-based start page and the button element.
+  // ------------------------------------------------------------------
+  let flatEntries: Array<{ page: number; btn: HTMLElement }> = [];
+
+  // ------------------------------------------------------------------
   // Return the controller
   // ------------------------------------------------------------------
   return {
@@ -136,6 +153,9 @@ export function initTocPanel(opts: TocPanelOptions): TocController {
       // Parse the outline — deterministic, zero LLM tokens (ADR-0003)
       const outline = await parseOutline(pdf);
 
+      // Reset flat entries for the new document
+      flatEntries = [];
+
       // Render the tree (or "no contents" state)
       tocContent.innerHTML = "";
       if (outline.length === 0) {
@@ -144,8 +164,36 @@ export function initTocPanel(opts: TocPanelOptions): TocController {
         msg.textContent = "No contents in this PDF.";
         tocContent.appendChild(msg);
       } else {
-        const tree = buildTreeElement(outline, goToPage, 0);
+        const tree = buildTreeElement(outline, goToPage, 0, flatEntries);
         tocContent.appendChild(tree);
+        // Keep sorted by page ascending (buildTreeElement visits depth-first;
+        // sorting ensures the binary-search logic below is always correct).
+        flatEntries.sort((a, b) => a.page - b.page);
+      }
+    },
+
+    onPageChange(page: number): void {
+      if (flatEntries.length === 0) return;
+
+      // Find the last entry whose start page <= current page.
+      // That is the active section in the TOC.
+      let activeIdx = -1;
+      for (let i = 0; i < flatEntries.length; i++) {
+        if (flatEntries[i]!.page <= page) {
+          activeIdx = i;
+        }
+      }
+
+      // Remove previous active highlight
+      for (const entry of flatEntries) {
+        entry.btn.classList.remove("toc-entry--active");
+      }
+
+      // Apply new highlight and scroll into view (without yanking user)
+      if (activeIdx >= 0) {
+        const activeBtn = flatEntries[activeIdx]!.btn;
+        activeBtn.classList.add("toc-entry--active");
+        activeBtn.scrollIntoView({ block: "nearest" });
       }
     },
   };
@@ -158,7 +206,8 @@ export function initTocPanel(opts: TocPanelOptions): TocController {
 function buildTreeElement(
   nodes: OutlineNode[],
   goToPage: (n: number) => void,
-  depth: number
+  depth: number,
+  flatEntries: Array<{ page: number; btn: HTMLElement }>
 ): HTMLElement {
   const ul = document.createElement("ul");
   ul.className =
@@ -178,6 +227,8 @@ function buildTreeElement(
         goToPage(node.page!);
       });
       li.appendChild(btn);
+      // Register in flat list for active-page tracking
+      flatEntries.push({ page: node.page, btn });
     } else {
       // Non-navigable entry (no resolvable destination)
       const span = document.createElement("span");
@@ -189,7 +240,7 @@ function buildTreeElement(
 
     // Recursively build children
     if (node.children.length > 0) {
-      li.appendChild(buildTreeElement(node.children, goToPage, depth + 1));
+      li.appendChild(buildTreeElement(node.children, goToPage, depth + 1, flatEntries));
     }
 
     ul.appendChild(li);
@@ -291,6 +342,15 @@ function injectStyles(): void {
       color: #50566a;
       cursor: default;
       font-style: italic;
+    }
+    /* Active page highlight */
+    button.toc-entry--active {
+      background: #1a3a6a;
+      color: #e8f0ff;
+      border-left: 3px solid #a8d8ea;
+    }
+    button.toc-entry--active:hover {
+      background: #1f4580;
     }
     /* Contents toggle button in the header */
     #btn-toc-toggle {
