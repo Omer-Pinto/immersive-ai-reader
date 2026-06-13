@@ -111,24 +111,23 @@ export function initSearchBar(opts: SearchBarOptions): SearchBarController {
   container.setAttribute("aria-label", "In-app text search");
   container.innerHTML = `
     <input
-      type="search"
+      type="text"
       id="search-input"
-      placeholder="Search in document…"
-      aria-label="Search in document"
+      placeholder="Find in document…"
+      aria-label="Find in document"
       autocomplete="off"
     />
     <span id="search-count" aria-live="polite"></span>
-    <button id="search-prev" aria-label="Previous match" disabled>&#8593;</button>
-    <button id="search-next" aria-label="Next match" disabled>&#8595;</button>
-    <button id="search-close" aria-label="Close search">&#x2715;</button>
+    <button id="search-prev" aria-label="Previous match" title="Previous match" disabled>&#8593;</button>
+    <button id="search-next" aria-label="Next match" title="Next match" disabled>&#8595;</button>
+    <button id="search-close" aria-label="Close find" title="Close (Esc)">&#x2715;</button>
   `;
 
-  // Insert search bar into the header (after the last existing child).
-  // The bar is hidden by default; `.search-bar--open` makes it visible.
-  const header = readerColumn.querySelector<HTMLElement>("header");
-  if (header) {
-    header.appendChild(container);
-  }
+  // The find bar is its OWN row, inserted just above the reading area and
+  // right-aligned — like a browser's find bar. Hidden by default; appears on
+  // Ctrl/Cmd+F. Because it lives inside the reader column (not the viewport),
+  // it never overlaps the AI Companion / Contents side panels.
+  readerColumn.insertBefore(container, canvasContainer);
 
   // ------------------------------------------------------------------
   // Element references
@@ -175,6 +174,12 @@ export function initSearchBar(opts: SearchBarOptions): SearchBarController {
     if ((e.ctrlKey || e.metaKey) && e.key === "f") {
       e.preventDefault();
       openSearch();
+    }
+    // Esc closes the find bar from ANYWHERE while it's open — not only when
+    // the input still has focus. (Clicking a match / the page moves focus off
+    // the input, and Esc must still close it.)
+    if (e.key === "Escape" && container.classList.contains(OPEN_CLASS)) {
+      closeSearch();
     }
   });
 
@@ -418,35 +423,26 @@ function injectStyles(): void {
   style.id = "search-bar-styles";
   style.textContent = `
     /* ----------------------------------------------------------------
-     * Search popup — hidden by default, shown with .search-bar--open
-     * Styled as a floating find bar (top-right of viewport), similar to
-     * a browser's built-in Ctrl+F panel.
+     * Find bar — its OWN row directly above the reading area, hidden by
+     * default and revealed with .search-bar--open (Ctrl/Cmd+F). The find
+     * box is right-aligned within the row, like a browser's find bar, and
+     * because it sits inside the reader column it never overlaps the side
+     * panels. Esc / × hides the whole row again (content reflows up).
      * ---------------------------------------------------------------- */
     #search-bar {
-      /* Popup positioning */
-      position: fixed;
-      top: 56px;        /* sit just below the top app bar */
-      right: 16px;
-      z-index: 200;
-
-      /* Layout of controls inside the bar */
-      display: none;    /* hidden until .search-bar--open */
-      align-items: center;
-      gap: 0.35rem;
-
-      /* Visual style */
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
-      padding: 0.4rem 0.5rem;
-
-      /* Never collapse: ensure all controls stay in one line */
+      display: none;          /* hidden until .search-bar--open */
       flex-shrink: 0;
+      width: 100%;
+      justify-content: flex-end;   /* push the box to the right */
+      align-items: center;
+      gap: 0.3rem;
+      padding: 0.4rem 1.5rem;
+      background: var(--surface);
+      border-top: 1px solid var(--border);
       white-space: nowrap;
     }
 
-    /* Open state: switch display from none → flex */
+    /* Open state: the row appears (flex), pushing the reading area down. */
     #search-bar.search-bar--open {
       display: flex;
     }
@@ -512,11 +508,6 @@ function injectStyles(): void {
     .search-highlight--active {
       background: rgba(255, 220, 0, 0.55);
       border-color: rgba(220, 140, 0, 0.9);
-    }
-
-    /* Make the header position:relative so any absolute descendants offset from it */
-    #reader-column header {
-      position: relative;
     }
   `;
   document.head.appendChild(style);

@@ -96,6 +96,17 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
   if (nav?.nextSibling) container.insertBefore(bar, nav.nextSibling);
   else container.appendChild(bar);
 
+  // Collapse the standalone page-navigation <nav> row INTO this bar's control
+  // row so the whole reader chrome is just two rows (a control row + an audio
+  // row). The nav buttons (#btn-prev, #btn-next, #btn-prev-chapter,
+  // #btn-next-chapter, #page-input, …) keep their ids, so the renderer's
+  // handlers — which query them by id within the reader column — keep working.
+  const navSlot = bar.querySelector<HTMLElement>(".narrate-nav-slot");
+  if (nav && navSlot) {
+    while (nav.firstChild) navSlot.appendChild(nav.firstChild);
+    nav.remove();
+  }
+
   const audio = bar.querySelector<HTMLAudioElement>("#narrate-audio")!;
   const playBtn = bar.querySelector<HTMLButtonElement>("#narrate-play")!;
   const stopBtn = bar.querySelector<HTMLButtonElement>("#narrate-stop")!;
@@ -626,42 +637,47 @@ function buildBarHTML(): string {
     (s) => `<option value="${s}"${s === 1 ? " selected" : ""}>${s}×</option>`
   ).join("");
   return `
-    <div class="narrate-row narrate-row--transport">
-      <span class="narrate-title">🔊 Listen</span>
-      <button id="narrate-prev" class="narrate-btn" aria-label="Narrate previous page">⏮</button>
-      <button id="narrate-play" class="narrate-btn narrate-btn--primary" aria-label="Play narration">▶ Play</button>
-      <button id="narrate-next" class="narrate-btn" aria-label="Narrate next page">⏭</button>
-      <button id="narrate-stop" class="narrate-btn" aria-label="Stop narration">⏹ Stop</button>
-      <span id="narrate-elapsed" class="narrate-time">0:00</span>
-      <input id="narrate-seek" class="narrate-seek" type="range" min="0" max="100" step="0.5" value="0" aria-label="Seek narration" />
-      <span id="narrate-duration" class="narrate-time">0:00</span>
-      <span class="narrate-seek-btns">
-        <button class="narrate-btn narrate-seek-rel" data-delta="-20" aria-label="Seek back 20 seconds">−20s</button>
-        <button class="narrate-btn narrate-seek-rel" data-delta="-10" aria-label="Seek back 10 seconds">−10s</button>
-        <button class="narrate-btn narrate-seek-rel" data-delta="-5" aria-label="Seek back 5 seconds">−5s</button>
-        <button class="narrate-btn narrate-seek-rel" data-delta="5" aria-label="Seek forward 5 seconds">+5s</button>
-        <button class="narrate-btn narrate-seek-rel" data-delta="10" aria-label="Seek forward 10 seconds">+10s</button>
-        <button class="narrate-btn narrate-seek-rel" data-delta="20" aria-label="Seek forward 20 seconds">+20s</button>
+    <div class="narrate-row narrate-row--control">
+      <!-- Page-navigation buttons (chapter/prev/next/go-to) are moved in here
+           from the old <nav> row at runtime; this slot is where they land. -->
+      <span class="narrate-nav-slot"></span>
+      <span class="narrate-options">
+        <label class="narrate-field" title="Playback speed">Speed
+          <select id="narrate-rate" class="narrate-select" aria-label="Playback speed">${speedOptions}</select>
+        </label>
+        <label class="narrate-field" title="Scroll the page to follow narration"><input id="narrate-follow" type="checkbox" checked /> Follow</label>
+        <span class="narrate-divider" aria-hidden="true"></span>
+        <span class="narrate-record-group">
+          <select id="narrate-record-scope" class="narrate-select narrate-record-scope" aria-label="Record scope" title="Recording scope" disabled>
+            <option value="range">Range</option>
+            <option value="rest-of-chapter">Rest of chapter</option>
+            <option value="entire-chapter">Entire chapter</option>
+          </select>
+          <input id="narrate-record-from" class="narrate-page-input" type="number" min="1" value="1" aria-label="Record from page" title="Record from page" />
+          <span class="narrate-record-sep">–</span>
+          <input id="narrate-record-to" class="narrate-page-input" type="number" min="1" value="1" aria-label="Record to page" title="Record to page" />
+          <button id="narrate-record-btn" class="narrate-record-dot" aria-label="Record narration to file" title="Record" disabled>
+            <span class="narrate-record-dot__disc" aria-hidden="true"></span>
+          </button>
+        </span>
       </span>
     </div>
-    <div class="narrate-row narrate-row--options">
-      <label class="narrate-field">Speed
-        <select id="narrate-rate" class="narrate-select" aria-label="Playback speed">${speedOptions}</select>
-      </label>
-      <label class="narrate-field"><input id="narrate-follow" type="checkbox" checked /> Follow</label>
-      <span class="narrate-divider" aria-hidden="true"></span>
-      <span class="narrate-record-group">
-        <select id="narrate-record-scope" class="narrate-select narrate-record-scope" aria-label="Record scope" title="Recording scope" disabled>
-          <option value="range">Range</option>
-          <option value="rest-of-chapter">Rest of chapter</option>
-          <option value="entire-chapter">Entire chapter</option>
-        </select>
-        <input id="narrate-record-from" class="narrate-page-input" type="number" min="1" value="1" aria-label="Record from page" title="Record from page" />
-        <span class="narrate-record-sep">–</span>
-        <input id="narrate-record-to" class="narrate-page-input" type="number" min="1" value="1" aria-label="Record to page" title="Record to page" />
-        <button id="narrate-record-btn" class="narrate-record-dot" aria-label="Record narration to file" title="Record" disabled>
-          <span class="narrate-record-dot__disc" aria-hidden="true"></span>
-        </button>
+    <div class="narrate-row narrate-row--audio">
+      <span class="narrate-title">🔊 Listen</span>
+      <button id="narrate-prev" class="narrate-btn" aria-label="Narrate previous page" title="Previous page">⏮</button>
+      <button id="narrate-play" class="narrate-btn narrate-btn--primary" aria-label="Play narration" title="Play / pause">▶ Play</button>
+      <button id="narrate-next" class="narrate-btn" aria-label="Narrate next page" title="Next page">⏭</button>
+      <button id="narrate-stop" class="narrate-btn" aria-label="Stop narration" title="Stop">⏹ Stop</button>
+      <span id="narrate-elapsed" class="narrate-time">0:00</span>
+      <input id="narrate-seek" class="narrate-seek" type="range" min="0" max="100" step="0.5" value="0" aria-label="Seek narration" title="Seek" />
+      <span id="narrate-duration" class="narrate-time">0:00</span>
+      <span class="narrate-seek-btns">
+        <button class="narrate-btn narrate-seek-rel" data-delta="-20" aria-label="Seek back 20 seconds" title="Back 20s">−20s</button>
+        <button class="narrate-btn narrate-seek-rel" data-delta="-10" aria-label="Seek back 10 seconds" title="Back 10s">−10s</button>
+        <button class="narrate-btn narrate-seek-rel" data-delta="-5" aria-label="Seek back 5 seconds" title="Back 5s">−5s</button>
+        <button class="narrate-btn narrate-seek-rel" data-delta="5" aria-label="Seek forward 5 seconds" title="Forward 5s">+5s</button>
+        <button class="narrate-btn narrate-seek-rel" data-delta="10" aria-label="Seek forward 10 seconds" title="Forward 10s">+10s</button>
+        <button class="narrate-btn narrate-seek-rel" data-delta="20" aria-label="Seek forward 20 seconds" title="Forward 20s">+20s</button>
       </span>
       <span id="narrate-status" class="narrate-status" aria-live="polite"></span>
       <audio id="narrate-audio" aria-hidden="true"></audio>
@@ -695,19 +711,56 @@ function injectStyles(): void {
       display: flex;
       align-items: center;
       gap: 0.5rem;
-      flex-wrap: nowrap;
+      flex-wrap: wrap;
       min-height: 2rem;
     }
 
-    /* Transport row: seek slider eats remaining space */
-    .narrate-row--transport .narrate-seek {
+    /* Audio row: seek slider eats remaining space */
+    .narrate-row--audio .narrate-seek {
       flex: 1 1 6rem;
       min-width: 5rem;
       accent-color: var(--accent2-hover);
     }
 
-    /* Options row: status pushed to far right */
-    .narrate-row--options .narrate-status {
+    /* Audio row: status pushed to far right */
+    .narrate-row--audio .narrate-status {
+      margin-left: auto;
+    }
+
+    /* ---- Control row: page-nav (left) + options (right) ---- */
+    .narrate-nav-slot {
+      display: flex;
+      align-items: center;
+      gap: 0.4rem;
+      flex-wrap: wrap;
+    }
+    /* The page-nav buttons moved in from the old <nav> row lose their
+       'nav button' styling; restyle them to match the narration buttons. */
+    .narrate-nav-slot button {
+      padding: 0.3rem 0.6rem;
+      background: var(--surface2);
+      color: var(--text);
+      border: none;
+      border-radius: 4px;
+      cursor: pointer;
+      font-size: 0.82rem;
+      flex-shrink: 0;
+    }
+    .narrate-nav-slot button:hover:not(:disabled) { background: var(--border); }
+    .narrate-nav-slot button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .narrate-nav-slot label {
+      font-size: 0.8rem;
+      color: var(--text);
+      opacity: 0.85;
+      white-space: nowrap;
+      margin-left: 0.2rem;
+    }
+    /* Options cluster (speed / follow / record) pushed to the right edge. */
+    .narrate-options {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      flex-wrap: wrap;
       margin-left: auto;
     }
 

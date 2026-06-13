@@ -144,12 +144,11 @@ export function initTocPanel(opts: TocPanelOptions): TocController {
     // ≡ — a clean "list / contents" glyph (U+2261 identical-to / triple bar)
     toggleBtn.textContent = "≡";
 
-    // Insert right after #btn-library (before #header-title-group) so it sits
-    // at the far-left of the header. Falls back to appendChild if the anchor
-    // is not found (e.g. tests that stub the DOM).
-    const titleGroup = header.querySelector<HTMLElement>("#header-title-group");
-    if (titleGroup) {
-      header.insertBefore(toggleBtn, titleGroup);
+    // Contents is the left sidebar's affordance, so its toggle lives at the
+    // VERY far left of the header — before the Library icon and everything
+    // else. (insertBefore firstChild = prepend.)
+    if (header.firstChild) {
+      header.insertBefore(toggleBtn, header.firstChild);
     } else {
       header.appendChild(toggleBtn);
     }

@@ -351,8 +351,19 @@ function loadPersistedPdfBg(): string {
  *   2. Theme list — all THEMES entries, active one checkmarked.
  * Also applies persisted theme + persisted pdf-bg on first call.
  */
-export function initTheme(headerEl: HTMLElement): void {
-  if (headerEl.querySelector("#btn-appearance")) return; // idempotent
+export interface AppearanceOptions {
+  /** Include the PDF page-background swatches (only meaningful in the reader). */
+  includePageBg?: boolean;
+  /** Suffix to keep element ids unique when more than one menu exists. */
+  idSuffix?: string;
+}
+
+export function initTheme(headerEl: HTMLElement, opts: AppearanceOptions = {}): void {
+  const includePageBg = opts.includePageBg ?? true;
+  const suffix = opts.idSuffix ?? "";
+  const btnId = `btn-appearance${suffix}`;
+
+  if (headerEl.querySelector(`#${btnId}`)) return; // idempotent
 
   injectAppearanceStyles();
 
@@ -392,21 +403,27 @@ export function initTheme(headerEl: HTMLElement): void {
     </button>`;
   }).join("");
 
+  // Page-background section is reader-only — in the Library there is no PDF
+  // canvas, so only Themes are relevant (per UX feedback).
+  const pageBgSection = includePageBg
+    ? `<div class="appearance-section-label">Page background</div>
+      <div class="appearance-bg-row" role="group" aria-label="PDF page background">
+        ${bgSwatchesHtml}
+      </div>
+      <div class="appearance-divider"></div>`
+    : "";
+
   wrapper.innerHTML = `
     <button
-      id="btn-appearance"
+      id="${btnId}"
       class="appearance-btn"
       aria-haspopup="true"
       aria-expanded="false"
       aria-label="Appearance"
       title="Appearance"
     >&#9728;</button>
-    <div id="appearance-menu" class="appearance-menu" role="dialog" aria-label="Appearance settings" hidden>
-      <div class="appearance-section-label">Page background</div>
-      <div class="appearance-bg-row" role="group" aria-label="PDF page background">
-        ${bgSwatchesHtml}
-      </div>
-      <div class="appearance-divider"></div>
+    <div class="appearance-menu" role="dialog" aria-label="Appearance settings" hidden>
+      ${pageBgSection}
       <div class="appearance-section-label">Theme</div>
       <div class="appearance-theme-list" role="listbox" aria-label="Color schemes">
         ${themeItemsHtml}
@@ -416,8 +433,8 @@ export function initTheme(headerEl: HTMLElement): void {
 
   headerEl.appendChild(wrapper);
 
-  const btn = wrapper.querySelector<HTMLButtonElement>("#btn-appearance")!;
-  const menu = wrapper.querySelector<HTMLElement>("#appearance-menu")!;
+  const btn = wrapper.querySelector<HTMLButtonElement>(".appearance-btn")!;
+  const menu = wrapper.querySelector<HTMLElement>(".appearance-menu")!;
 
   function openMenu(): void {
     menu.hidden = false;
@@ -505,7 +522,7 @@ function injectAppearanceStyles(): void {
     }
 
     /* ── Toggle button ───────────────────────────────────────────── */
-    #btn-appearance {
+    .appearance-btn {
       padding: 0 0.55rem;
       height: 2rem;
       min-width: 2rem;
@@ -521,12 +538,12 @@ function injectAppearanceStyles(): void {
       align-items: center;
       justify-content: center;
     }
-    #btn-appearance:hover {
+    .appearance-btn:hover {
       background: var(--border);
     }
 
     /* ── Popup panel ─────────────────────────────────────────────── */
-    #appearance-menu {
+    .appearance-menu {
       position: absolute;
       top: calc(100% + 6px);
       right: 0;

@@ -73,14 +73,22 @@
         flex: 1;
         min-height: 0;
       }
+      /* Shared icon-button look for the header chrome (library/contents/
+         appearance/AI all aim for this same square-ish affordance). */
       #btn-library {
-        padding: 0.4rem 0.8rem;
+        height: 2rem;
+        min-width: 2rem;
+        padding: 0 0.5rem;
         background: var(--surface2);
         color: var(--text);
         border: none;
         border-radius: 4px;
         cursor: pointer;
-        font-size: 0.85rem;
+        font-size: 1.05rem;
+        line-height: 1;
+        display: flex;
+        align-items: center;
+        justify-content: center;
         flex-shrink: 0;
       }
       #btn-library:hover {
@@ -113,33 +121,34 @@
            in a narrow reader column (TOC + AI panel both open). */
         flex-wrap: wrap;
       }
-      /* Issue #30: Title group containing app name + optional book title.
-         Shrinks and ellipsizes before pushing controls off-screen. */
+      /* Title group: a two-line lockup — small muted app/brand name above,
+         the open book's title prominent below. No "AppName — BookTitle"
+         dash mashup; the hierarchy carries the relationship. */
       #header-title-group {
         flex: 1 1 0;
         min-width: 0;
         display: flex;
-        align-items: baseline;
-        gap: 0;
+        flex-direction: column;
+        justify-content: center;
+        gap: 0.05rem;
         overflow: hidden;
-        white-space: nowrap;
+        line-height: 1.15;
       }
       #app-name {
-        font-size: 0.9rem;
+        font-size: 0.66rem;
         font-weight: 600;
-        color: var(--text);
-        white-space: nowrap;
-        flex-shrink: 0;
-      }
-      #book-title-sep {
-        font-size: 0.85rem;
+        letter-spacing: 0.05em;
+        text-transform: uppercase;
         color: var(--text-muted);
-        flex-shrink: 0;
+        opacity: 0.75;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
       #book-title {
-        font-size: 0.85rem;
-        font-weight: 400;
-        color: var(--text-muted);
+        font-size: 0.98rem;
+        font-weight: 600;
+        color: var(--text);
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
@@ -254,11 +263,12 @@
       <div id="app-body">
         <div id="reader-column">
           <header>
-            <button id="btn-library" aria-label="Back to library">&#8592; Library</button>
-            <!-- Issue #30: App name always visible; book title shown alongside. -->
+            <!-- Contents (≡) toggle is injected first by toc-panel.ts (far left).
+                 Library is an icon button with a tooltip. -->
+            <button id="btn-library" aria-label="Back to library" title="Library">&#128218;</button>
+            <!-- Two-line lockup: small brand above, book title prominent below. -->
             <div id="header-title-group">
               <span id="app-name">Immersive AI Reading Companion</span>
-              <span id="book-title-sep" hidden> &mdash; </span>
               <span id="book-title" aria-label="Currently open book" hidden></span>
             </div>
             <!-- Kept for the renderer's programmatic open path; books open from
