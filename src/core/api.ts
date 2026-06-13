@@ -127,3 +127,29 @@ export async function getNarrationPlan(bookId: number, page: number): Promise<Na
 export function pageChunkUrl(bookId: number, page: number, i: number): string {
   return `${BASE}/books/${bookId}/narration/chunk?page=${page}&i=${i}`;
 }
+
+/**
+ * Synthesize pages [startPage, endPage] (0-based, inclusive) into one WAV file
+ * and return it as a Blob for download. Reuses the same TTS pipeline as live
+ * playback (including heading+pause behavior). May take several seconds for
+ * longer ranges.
+ */
+export async function recordNarration(
+  bookId: number,
+  startPage: number,
+  endPage: number,
+): Promise<Blob> {
+  const url = `${BASE}/books/${bookId}/narration/record?start_page=${startPage}&end_page=${endPage}`;
+  const res = await fetch(url);
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      const body = (await res.json()) as { detail?: string };
+      if (body.detail) detail = body.detail;
+    } catch {
+      /* ignore */
+    }
+    throw new Error(`${res.status}: ${detail}`);
+  }
+  return res.blob();
+}

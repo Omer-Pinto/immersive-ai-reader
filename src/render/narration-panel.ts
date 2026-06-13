@@ -14,7 +14,7 @@
  * pages are 0-based; the reader is 1-based — this module owns the ±1 mapping.
  */
 import type { Reader } from "../core/reader.js";
-import { getNarrationPlan, pageChunkUrl } from "../core/api.js";
+import { getNarrationPlan, pageChunkUrl, recordNarration } from "../core/api.js";
 
 // ------------------------------------------------------------------
 // Types
@@ -93,6 +93,9 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
   const durationEl = bar.querySelector<HTMLElement>("#narrate-duration")!;
   const followCb = bar.querySelector<HTMLInputElement>("#narrate-follow")!;
   const statusEl = bar.querySelector<HTMLElement>("#narrate-status")!;
+  const recordFromEl = bar.querySelector<HTMLInputElement>("#narrate-record-from")!;
+  const recordToEl = bar.querySelector<HTMLInputElement>("#narrate-record-to")!;
+  const recordBtn = bar.querySelector<HTMLButtonElement>("#narrate-record-btn")!;
 
   // ---- Bound book ----
   let bookId: number | null = null;
@@ -141,7 +144,56 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     else if (status === "paused") statusEl.textContent = `Paused — page ${narratingPage + 1}`;
     else if (status === "error") statusEl.textContent = "Narration error.";
     else statusEl.textContent = bookId === null ? "Open a book to listen." : "";
+
+    updateRecordControls();
   }
+
+  // ------------------------------------------------------------------
+  // Record: synthesize page range → downloadable WAV
+  // ------------------------------------------------------------------
+
+  function updateRecordControls(): void {
+    recordBtn.disabled = bookId === null;
+    recordFromEl.disabled = bookId === null;
+    recordToEl.disabled = bookId === null;
+    if (bookId !== null && pageCount > 0) {
+      recordFromEl.max = String(pageCount);
+      recordToEl.max = String(pageCount);
+      if (!recordFromEl.value) recordFromEl.value = "1";
+      if (!recordToEl.value) recordToEl.value = String(pageCount);
+    }
+  }
+
+  recordBtn.addEventListener("click", async () => {
+    if (bookId === null) return;
+    const from = Math.max(1, parseInt(recordFromEl.value, 10) || 1);
+    const to = Math.min(pageCount, parseInt(recordToEl.value, 10) || pageCount);
+    if (from > to) {
+      statusEl.textContent = "Record: start page must be <= end page.";
+      return;
+    }
+    recordBtn.disabled = true;
+    recordBtn.textContent = "⏳ Recording…";
+    statusEl.textContent = `Recording pages ${from}–${to}…`;
+    try {
+      // Backend uses 0-based pages; UI shows 1-based
+      const blob = await recordNarration(bookId, from - 1, to - 1);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `narration-p${from}-${to}.wav`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      statusEl.textContent = `Downloaded narration-p${from}-${to}.wav`;
+    } catch (err: unknown) {
+      statusEl.textContent = `Record failed: ${err instanceof Error ? err.message : String(err)}`;
+    } finally {
+      recordBtn.disabled = bookId === null;
+      recordBtn.textContent = "⏺ Record";
+    }
+  });
 
   function cumulativeBefore(i: number): number {
     let s = 0;
@@ -418,6 +470,23 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     setElapsed(target);
   }
 
+  // Relative seek: move currentTime by delta seconds, clamped to [0, loaded].
+  function relativeSeek(delta: number): void {
+    if (status === "idle") return;
+    const currentPageTime = cumulativeBefore(currentChunk) + audio.currentTime;
+    let totalLoaded = 0;
+    for (const c of chunks) totalLoaded += c?.duration || 0;
+    const newTarget = Math.max(0, Math.min(totalLoaded, currentPageTime + delta));
+    seekTo(newTarget);
+  }
+
+  bar.querySelectorAll<HTMLButtonElement>(".narrate-seek-rel").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const delta = parseInt(btn.dataset.delta ?? "0", 10);
+      relativeSeek(delta);
+    });
+  });
+
   // `input` fires continuously during a drag; while dragging we only move the
   // thumb and commit the real seek on pointer-up. A change with no active drag
   // (keyboard arrows / programmatic) seeks immediately.
@@ -483,10 +552,24 @@ function buildBarHTML(): string {
       <span id="narrate-elapsed" class="narrate-time">0:00</span>
       <input id="narrate-seek" class="narrate-seek" type="range" min="0" max="100" step="0.5" value="0" aria-label="Seek narration" />
       <span id="narrate-duration" class="narrate-time">0:00</span>
+      <span class="narrate-seek-btns">
+        <button class="narrate-btn narrate-seek-rel" data-delta="-20" aria-label="Seek back 20 seconds">−20s</button>
+        <button class="narrate-btn narrate-seek-rel" data-delta="-10" aria-label="Seek back 10 seconds">−10s</button>
+        <button class="narrate-btn narrate-seek-rel" data-delta="-5" aria-label="Seek back 5 seconds">−5s</button>
+        <button class="narrate-btn narrate-seek-rel" data-delta="5" aria-label="Seek forward 5 seconds">+5s</button>
+        <button class="narrate-btn narrate-seek-rel" data-delta="10" aria-label="Seek forward 10 seconds">+10s</button>
+        <button class="narrate-btn narrate-seek-rel" data-delta="20" aria-label="Seek forward 20 seconds">+20s</button>
+      </span>
       <label class="narrate-field">Speed
         <select id="narrate-rate" class="narrate-select" aria-label="Playback speed">${speedOptions}</select>
       </label>
       <label class="narrate-field"><input id="narrate-follow" type="checkbox" checked /> Follow</label>
+      <span class="narrate-record-group">
+        <input id="narrate-record-from" class="narrate-page-input" type="number" min="1" value="1" aria-label="Record from page" title="Record from page" />
+        <span class="narrate-record-sep">–</span>
+        <input id="narrate-record-to" class="narrate-page-input" type="number" min="1" value="1" aria-label="Record to page" title="Record to page" />
+        <button id="narrate-record-btn" class="narrate-btn" aria-label="Record narration to file" disabled>⏺ Record</button>
+      </span>
       <span id="narrate-status" class="narrate-status" aria-live="polite"></span>
       <audio id="narrate-audio" aria-hidden="true"></audio>
     </div>
@@ -563,6 +646,33 @@ function injectStyles(): void {
       min-width: 9rem;
       text-align: right;
     }
+    .narrate-seek-btns {
+      display: flex;
+      gap: 0.2rem;
+    }
+    .narrate-seek-btns .narrate-btn {
+      padding: 0.3rem 0.45rem;
+      font-size: 0.75rem;
+      min-width: 2.4rem;
+    }
+    .narrate-record-group {
+      display: flex;
+      align-items: center;
+      gap: 0.25rem;
+      margin-left: 0.3rem;
+    }
+    .narrate-page-input {
+      width: 3.8rem;
+      padding: 0.2rem 0.3rem;
+      background: #0f3460;
+      color: #e0e0e0;
+      border: 1px solid #1a5276;
+      border-radius: 4px;
+      font-size: 0.82rem;
+      text-align: center;
+    }
+    .narrate-page-input:disabled { opacity: 0.45; }
+    .narrate-record-sep { font-size: 0.82rem; color: #c0c0d0; }
   `;
   document.head.appendChild(style);
 }

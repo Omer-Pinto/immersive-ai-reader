@@ -12,6 +12,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
+import numpy as np
 import pymupdf
 
 logger = logging.getLogger(__name__)
@@ -713,6 +714,84 @@ def create_app(
         except IndexError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         return Response(content=wav_bytes, media_type="audio/wav")
+
+    # ------------------------------------------------------------------
+    # GET /books/{id}/narration/record?start_page=N&end_page=M
+    # Returns a single downloadable WAV file narrating the page range.
+    # Reuses the same extraction pipeline and TTS as live playback so
+    # the audio is identical (including title+pause behavior from Issue #2).
+    # ------------------------------------------------------------------
+
+    _RECORD_MAX_PAGES = 50  # safety limit: prevent runaway multi-hour requests
+
+    @app.get("/books/{book_id}/narration/record")
+    def narration_record(
+        book_id: int,
+        start_page: int = Query(..., ge=0, description="0-based start page (inclusive)"),
+        end_page: int = Query(..., ge=0, description="0-based end page (inclusive)"),
+        db: sqlite3.Connection = Depends(_get_db),
+    ):
+        """Synthesize pages [start_page, end_page] into a single WAV file.
+
+        The result is a concatenation of each page's synthesized audio with
+        a short inter-page silence, returned as a downloadable WAV attachment.
+        Uses the same narration text pipeline and TTS as live streaming
+        playback (including heading/pause behavior from Issue #2).
+
+        Limits: end_page >= start_page; range capped at _RECORD_MAX_PAGES.
+        """
+        pdf_path, page_count = _get_book_path_and_count(book_id, db)
+        _validate_page(start_page, page_count)
+        _validate_page(end_page, page_count)
+        if end_page < start_page:
+            raise HTTPException(
+                status_code=422,
+                detail=f"end_page ({end_page}) must be >= start_page ({start_page})",
+            )
+        span = end_page - start_page + 1
+        if span > _RECORD_MAX_PAGES:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Page range too large ({span} pages); max is {_RECORD_MAX_PAGES}",
+            )
+
+        import soundfile as _sf  # already in requirements; import lazily for test speed
+
+        # Silence between pages: 0.5 s at 24 kHz
+        _PAGE_SILENCE_SAMPLES = 12000
+        _PAGE_SILENCE = np.zeros(_PAGE_SILENCE_SAMPLES, dtype=np.float32)
+
+        sample_arrays: list[np.ndarray] = []
+        for pg_idx in range(start_page, end_page + 1):
+            text = extract_narration_text(pdf_path, pg_idx, pg_idx)
+            if not text.strip():
+                continue  # skip empty pages silently
+            wav_bytes = _tts.synthesize(text)
+            samples, _sr = _sf.read(io.BytesIO(wav_bytes), dtype="float32")
+            sample_arrays.append(samples)
+            if pg_idx < end_page:
+                sample_arrays.append(_PAGE_SILENCE)
+
+        if not sample_arrays:
+            raise HTTPException(
+                status_code=422,
+                detail="No narration text found in the requested page range",
+            )
+
+        combined = np.concatenate(sample_arrays)
+        buf = io.BytesIO()
+        _sf.write(buf, combined, 24000, format="WAV")
+        wav_bytes = buf.getvalue()
+
+        filename = f"narration-book{book_id}-p{start_page + 1}-{end_page + 1}.wav"
+        return Response(
+            content=wav_bytes,
+            media_type="audio/wav",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "Content-Length": str(len(wav_bytes)),
+            },
+        )
 
     # ------------------------------------------------------------------
     # GET /books/{id}/search?q=<term>
