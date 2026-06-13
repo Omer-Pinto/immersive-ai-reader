@@ -450,21 +450,9 @@ def extract_narration_text(
                 if block.get("type") != 0:
                     # Skip image blocks (type 1)
                     continue
-                if _block_is_footer_or_header(block):
-                    continue
-                if _block_is_footnote(block):
-                    continue
-                # Note: _block_is_caption is no longer skipped — caption text
-                # is included in the narration stream (Issue #9).
-                # Note: code blocks are now INCLUDED, tagged for slow synthesis
-                # (Issue #18) — see below.
 
-                # Collect all text from this block, inserting a newline between
-                # lines so that hyphen-rejoin and plain-line-break normalisation
-                # can distinguish within-line span boundaries (no separator
-                # needed — PyMuPDF already includes surrounding spaces in span
-                # text) from line-to-line boundaries (need either hyphen-drop or
-                # a space).
+                # Collect all text from this block early — needed by both code
+                # and non-code paths.
                 line_texts = [
                     "".join(span["text"] for span in line.get("spans", []))
                     for line in block.get("lines", [])
@@ -473,18 +461,28 @@ def extract_narration_text(
                 if not block_text.strip():
                     continue
 
-                # Code blocks: symbol-expand then voice-tag as __VOICE:code||
-                # so tts.py reads them at reduced speed (Issue #18).
+                # Code blocks MUST be checked BEFORE footer/footnote heuristics
+                # because in many books (e.g. O'Reilly with UbuntuMono at 8.5pt)
+                # code font size falls below the footer/footnote threshold (≤9.5pt).
+                # Issue #18: include code blocks, tagged for slow synthesis.
                 if _block_is_code(block):
                     expanded = _expand_code_symbols(block_text)
                     if expanded.strip():
                         chunks.append(f"__VOICE:{_CODE_VOICE}||{expanded}")
+                    continue
+
+                if _block_is_footer_or_header(block):
+                    continue
+                if _block_is_footnote(block):
+                    continue
+                # Note: _block_is_caption is no longer skipped — caption text
+                # is included in the narration stream (Issue #9).
 
                 # Heading blocks: announce with "Title. " prefix, voice-tag for
                 # af_bella, emit as their own sentence-terminated paragraph, then
                 # emit the __HEADING_PAUSE__ sentinel so tts.py inserts ~1.1 s
                 # silence before the following body text (Issues #10, #15).
-                elif _block_is_heading(block):
+                if _block_is_heading(block):
                     heading = _normalize_heading_text(block_text)
                     if heading:
                         chunks.append(f"__VOICE:{_HEADING_VOICE}||{heading}")
