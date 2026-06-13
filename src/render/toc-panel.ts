@@ -423,8 +423,8 @@ function injectStyles(): void {
       width: 0;
       flex-shrink: 0;
       overflow: hidden;
-      background: #16213e;
-      border-right: 0 solid #0f3460;
+      background: var(--surface);
+      border-right: 0 solid var(--border);
       display: flex;
       flex-direction: column;
       transition: width 0.2s ease, border-right-width 0.2s ease;
@@ -443,12 +443,12 @@ function injectStyles(): void {
     }
     .toc-header {
       padding: 0 1rem 0.5rem;
-      border-bottom: 1px solid #0f3460;
+      border-bottom: 1px solid var(--border);
     }
     .toc-title {
       font-size: 0.78rem;
       font-weight: 600;
-      color: #a0a0b0;
+      color: var(--text-muted);
       text-transform: uppercase;
       letter-spacing: 0.04em;
     }
@@ -460,7 +460,8 @@ function injectStyles(): void {
     .toc-empty {
       padding: 1rem;
       font-size: 0.82rem;
-      color: #606070;
+      color: var(--text-muted);
+      opacity: 0.6;
       margin: 0;
     }
     /* Reset list styles */
@@ -492,7 +493,8 @@ function injectStyles(): void {
       padding: 0;
       background: none;
       border: none;
-      color: #606070;
+      color: var(--text-muted);
+      opacity: 0.5;
       font-size: 0.6rem;
       cursor: pointer;
       text-align: center;
@@ -501,7 +503,8 @@ function injectStyles(): void {
       align-self: center;
     }
     .toc-toggle:hover {
-      color: #a8d8ea;
+      color: var(--accent);
+      opacity: 1;
     }
     .toc-toggle-spacer {
       flex-shrink: 0;
@@ -516,7 +519,8 @@ function injectStyles(): void {
       padding: 0.38rem 0.75rem 0.38rem 0;
       background: none;
       border: none;
-      color: #c0c8d8;
+      color: var(--text);
+      opacity: 0.85;
       font-size: 0.84rem;
       text-align: left;
       cursor: pointer;
@@ -525,33 +529,35 @@ function injectStyles(): void {
       word-break: break-word;
     }
     button.toc-entry:hover {
-      background: #0f3460;
-      color: #e0e8f8;
+      background: var(--surface2);
+      opacity: 1;
     }
     button.toc-entry:focus-visible {
-      outline: 2px solid #a8d8ea;
+      outline: 2px solid var(--accent);
       outline-offset: -2px;
     }
     /* Non-navigable (no destination) */
     .toc-entry--disabled {
-      color: #50566a;
+      color: var(--text-muted);
+      opacity: 0.4;
       cursor: default;
       font-style: italic;
     }
     /* Active page highlight */
     button.toc-entry--active {
-      background: #1a3a6a;
-      color: #e8f0ff;
-      border-left: 3px solid #a8d8ea;
+      background: var(--surface2);
+      color: var(--text);
+      opacity: 1;
+      border-left: 3px solid var(--accent);
     }
     button.toc-entry--active:hover {
-      background: #1f4580;
+      background: var(--border);
     }
     /* Contents toggle button in the header */
     #btn-toc-toggle {
       padding: 0.4rem 0.9rem;
-      background: #0f3460;
-      color: #e0e0e0;
+      background: var(--surface2);
+      color: var(--text);
       border: none;
       border-radius: 4px;
       cursor: pointer;
@@ -559,11 +565,11 @@ function injectStyles(): void {
       transition: background 0.15s;
     }
     #btn-toc-toggle:hover {
-      background: #1a5276;
+      background: var(--border);
     }
     #btn-toc-toggle.toc-toggle--active {
-      background: #1a5276;
-      color: #a8d8ea;
+      background: var(--border);
+      color: var(--accent);
     }
   `;
   document.head.appendChild(style);

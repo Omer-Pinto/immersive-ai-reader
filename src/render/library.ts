@@ -171,22 +171,22 @@ function injectStyles(): void {
   const style = document.createElement("style");
   style.id = "library-styles";
   style.textContent = `
-    #library-view { height: 100%; overflow-y: auto; background: #1a1a2e; }
+    #library-view { height: 100%; overflow-y: auto; background: var(--bg); }
     .library-root { max-width: 1100px; margin: 0 auto; padding: 2rem 1.5rem; }
     .library-header { display: flex; align-items: center; gap: 1rem; margin-bottom: 1rem; }
-    .library-title { margin: 0; font-size: 1.6rem; color: #a8d8ea; flex: 1; }
+    .library-title { margin: 0; font-size: 1.6rem; color: var(--text-muted); flex: 1; }
     .library-file-input { display: none; }
     .library-add-btn {
-      padding: 0.55rem 1.1rem; background: #1e7a4d; color: #fff; border: none;
+      padding: 0.55rem 1.1rem; background: var(--accent2); color: #fff; border: none;
       border-radius: 6px; cursor: pointer; font-size: 0.95rem; font-weight: 600;
     }
-    .library-add-btn:hover:not(:disabled) { background: #259660; }
+    .library-add-btn:hover:not(:disabled) { background: var(--accent2-hover); }
     .library-add-btn:disabled { opacity: 0.5; cursor: not-allowed; }
     .library-status-strip { min-height: 1.2rem; margin-bottom: 0.5rem; }
     .library-error { color: #e87070; font-size: 0.85rem; margin: 0.3rem 0; }
-    .library-upload-progress, .library-loading { color: #a8d8ea; font-size: 0.9rem; display: flex; align-items: center; gap: 0.5rem; }
+    .library-upload-progress, .library-loading { color: var(--text-muted); font-size: 0.9rem; display: flex; align-items: center; gap: 0.5rem; }
     .library-spinner {
-      width: 0.9rem; height: 0.9rem; border: 2px solid #1a5276; border-top-color: #8ee0b0;
+      width: 0.9rem; height: 0.9rem; border: 2px solid var(--surface2); border-top-color: var(--accent2-hover);
       border-radius: 50%; display: inline-block; animation: library-spin 0.8s linear infinite;
     }
     @keyframes library-spin { to { transform: rotate(360deg); } }
@@ -201,7 +201,7 @@ function injectStyles(): void {
       border-radius: 8px; overflow: hidden; cursor: pointer; position: relative;
       background: #111; box-shadow: 0 4px 18px rgba(0,0,0,0.45);
     }
-    .library-cover-btn:hover { outline: 2px solid #259660; }
+    .library-cover-btn:hover { outline: 2px solid var(--accent2-hover); }
     .library-cover-fallback {
       position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
       padding: 0.8rem; text-align: center;
@@ -220,11 +220,11 @@ function injectStyles(): void {
     .library-book-card:hover .library-delete-btn { opacity: 1; }
     .library-delete-btn:hover { background: #b02a2a; }
     .library-book-meta { display: flex; flex-direction: column; gap: 0.1rem; margin-top: 0.5rem; }
-    .library-book-title { color: #e0e0e0; font-size: 0.9rem; font-weight: 600; line-height: 1.25; }
-    .library-book-author { color: #8090a0; font-size: 0.78rem; }
-    .library-empty { text-align: center; color: #8090a0; padding: 4rem 1rem; }
+    .library-book-title { color: var(--text); font-size: 0.9rem; font-weight: 600; line-height: 1.25; }
+    .library-book-author { color: var(--text-muted); font-size: 0.78rem; opacity: 0.7; }
+    .library-empty { text-align: center; color: var(--text-muted); padding: 4rem 1rem; opacity: 0.7; }
     .library-empty-icon { font-size: 3rem; }
-    .library-empty-heading { font-size: 1.1rem; color: #c0c0d0; margin: 0.5rem 0 0.2rem; }
+    .library-empty-heading { font-size: 1.1rem; color: var(--text); margin: 0.5rem 0 0.2rem; opacity: 0.8; }
     .library-empty-sub { font-size: 0.9rem; margin: 0; }
   `;
   document.head.appendChild(style);

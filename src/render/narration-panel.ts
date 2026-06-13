@@ -693,8 +693,8 @@ function injectStyles(): void {
       flex-shrink: 0;
       width: 100%;
       padding: 0.5rem 1.5rem;
-      background: #16213e;
-      border-top: 1px solid #0f3460;
+      background: var(--surface);
+      border-top: 1px solid var(--border);
     }
     .narrate-inner {
       display: flex;
@@ -705,47 +705,48 @@ function injectStyles(): void {
     .narrate-title {
       font-size: 0.85rem;
       font-weight: 600;
-      color: #8ee0b0;
+      color: var(--accent2-hover);
     }
     .narrate-btn {
       padding: 0.35rem 0.7rem;
-      background: #0f3460;
-      color: #e0e0e0;
+      background: var(--surface2);
+      color: var(--text);
       border: none;
       border-radius: 4px;
       cursor: pointer;
       font-size: 0.85rem;
     }
-    .narrate-btn:hover:not(:disabled) { background: #1a5276; }
-    .narrate-btn--primary { background: #1e7a4d; }
-    .narrate-btn--primary:hover:not(:disabled) { background: #259660; }
+    .narrate-btn:hover:not(:disabled) { background: var(--border); }
+    .narrate-btn--primary { background: var(--accent2); }
+    .narrate-btn--primary:hover:not(:disabled) { background: var(--accent2-hover); }
     .narrate-btn:disabled { opacity: 0.45; cursor: not-allowed; }
     .narrate-field {
       display: flex;
       align-items: center;
       gap: 0.3rem;
       font-size: 0.82rem;
-      color: #c0c0d0;
+      color: var(--text);
+      opacity: 0.8;
     }
     .narrate-time {
       font-size: 0.78rem;
-      color: #8ee0b0;
+      color: var(--accent2-hover);
       font-variant-numeric: tabular-nums;
       min-width: 2.6rem;
       text-align: center;
     }
-    .narrate-seek { flex: 1; min-width: 6rem; accent-color: #259660; }
+    .narrate-seek { flex: 1; min-width: 6rem; accent-color: var(--accent2-hover); }
     .narrate-select {
       padding: 0.2rem 0.3rem;
-      background: #0f3460;
-      color: #e0e0e0;
-      border: 1px solid #1a5276;
+      background: var(--surface2);
+      color: var(--text);
+      border: 1px solid var(--border);
       border-radius: 4px;
       font-size: 0.82rem;
     }
     .narrate-status {
       font-size: 0.8rem;
-      color: #a8d8ea;
+      color: var(--accent);
       margin-left: auto;
       min-width: 9rem;
       text-align: right;
@@ -768,15 +769,15 @@ function injectStyles(): void {
     .narrate-page-input {
       width: 3.8rem;
       padding: 0.2rem 0.3rem;
-      background: #0f3460;
-      color: #e0e0e0;
-      border: 1px solid #1a5276;
+      background: var(--surface2);
+      color: var(--text);
+      border: 1px solid var(--border);
       border-radius: 4px;
       font-size: 0.82rem;
       text-align: center;
     }
     .narrate-page-input:disabled { opacity: 0.45; }
-    .narrate-record-sep { font-size: 0.82rem; color: #c0c0d0; }
+    .narrate-record-sep { font-size: 0.82rem; color: var(--text); opacity: 0.7; }
     .narrate-record-scope { min-width: 6.5rem; }
   `;
   document.head.appendChild(style);

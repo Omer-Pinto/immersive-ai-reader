@@ -5,6 +5,25 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Immersive AI Reader Companion</title>
     <style>
+      /* ----------------------------------------------------------------
+         THEME: CSS custom properties — Midnight Blue defaults.
+         All surfaces read from these vars so any theme override just
+         sets data-theme on <html> + calls root.style.setProperty().
+         See src/render/theme.ts for the full scheme table.
+      ---------------------------------------------------------------- */
+      :root {
+        --bg:            #1a1a2e;
+        --surface:       #16213e;
+        --surface2:      #0f3460;
+        --border:        #0f3460;
+        --text:          #e0e0e0;
+        --text-muted:    #a8d8ea;
+        --accent:        #a8d8ea;
+        --accent2:       #1e7a4d;
+        --accent2-hover: #259660;
+        --selection-bg:  rgba(80,140,240,0.45);
+      }
+
       *,
       *::before,
       *::after {
@@ -13,8 +32,8 @@
       body {
         margin: 0;
         font-family: system-ui, sans-serif;
-        background: #1a1a2e;
-        color: #e0e0e0;
+        background: var(--bg);
+        color: var(--text);
         height: 100vh;
         display: flex;
         flex-direction: column;
@@ -39,8 +58,8 @@
       }
       #btn-library {
         padding: 0.4rem 0.8rem;
-        background: #0f3460;
-        color: #e0e0e0;
+        background: var(--surface2);
+        color: var(--text);
         border: none;
         border-radius: 4px;
         cursor: pointer;
@@ -48,7 +67,7 @@
         flex-shrink: 0;
       }
       #btn-library:hover {
-        background: #1a5276;
+        background: var(--border);
       }
       /* Main body: reader column + summary panel side-by-side */
       #app-body {
@@ -69,7 +88,7 @@
         flex-shrink: 0;
         width: 100%;
         padding: 0.75rem 1.5rem;
-        background: #16213e;
+        background: var(--surface);
         display: flex;
         align-items: center;
         gap: 1rem;
@@ -81,7 +100,7 @@
         margin: 0;
         font-size: 1rem;
         font-weight: 600;
-        color: #a8d8ea;
+        color: var(--text-muted);
         /* Title yields space first — it shrinks and ellipsizes rather than
            pushing the search controls out of view. */
         flex: 0 1 auto;
@@ -93,13 +112,13 @@
       label[for="open-file"] {
         cursor: pointer;
         padding: 0.4rem 0.9rem;
-        background: #0f3460;
+        background: var(--surface2);
         border-radius: 4px;
         font-size: 0.85rem;
         transition: background 0.15s;
       }
       label[for="open-file"]:hover {
-        background: #1a5276;
+        background: var(--border);
       }
       #open-file {
         display: none;
@@ -110,34 +129,34 @@
         align-items: center;
         gap: 0.75rem;
         padding: 0.75rem 1.5rem;
-        background: #16213e;
+        background: var(--surface);
         width: 100%;
-        border-top: 1px solid #0f3460;
+        border-top: 1px solid var(--border);
       }
       nav button {
         padding: 0.4rem 1rem;
-        background: #0f3460;
-        color: #e0e0e0;
+        background: var(--surface2);
+        color: var(--text);
         border: none;
         border-radius: 4px;
         cursor: pointer;
         font-size: 0.9rem;
       }
       nav button:hover {
-        background: #1a5276;
+        background: var(--border);
       }
       #page-indicator {
         font-size: 0.9rem;
-        color: #a8d8ea;
+        color: var(--text-muted);
         min-width: 120px;
         text-align: center;
       }
       #page-input {
         width: 60px;
         padding: 0.3rem 0.4rem;
-        background: #0f3460;
-        color: #e0e0e0;
-        border: 1px solid #1a5276;
+        background: var(--surface2);
+        color: var(--text);
+        border: 1px solid var(--border);
         border-radius: 4px;
         font-size: 0.9rem;
         text-align: center;
@@ -148,7 +167,7 @@
         min-height: 0;
         overflow-y: auto;
         overflow-x: hidden;
-        background: #1a1a2e;
+        background: var(--bg);
         position: relative;
       }
       /* Empty state — centered, shown only when no document is loaded */
