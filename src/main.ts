@@ -6,6 +6,7 @@ import { initSearchBar } from "./render/search-bar.js";
 import { initLibrary } from "./render/library.js";
 import { initTheme } from "./render/theme.js";
 import { bookFileUrl, getPosition, setPosition, type Book } from "./core/api.js";
+import { parseOutline } from "./core/outline.js";
 
 const appEl = document.querySelector<HTMLDivElement>("#app");
 if (!appEl) throw new Error("Root element #app not found");
@@ -71,6 +72,7 @@ const readerView = await initReader(readerColumn, {
   onPositionChange: (page) => {
     persistPosition(page);
     tocController.onPageChange(page);
+    narration.onPageChange(page);
   },
 });
 
@@ -119,6 +121,18 @@ async function openBook(book: Book): Promise<void> {
 
   // Bind narration to this book and resume the saved reading position.
   narration.setBook(book.id, book.page_count);
+
+  // Parse the outline and supply chapter spans to the narration panel
+  // (record chapter modes) and reader (chapter nav buttons).
+  if (readerView.reader.pdfDocument) {
+    parseOutline(readerView.reader.pdfDocument)
+      .then((outline) => {
+        narration.setOutline(outline);
+        readerView.setOutline(outline);
+      })
+      .catch(() => { /* no outline → chapter modes fall back to current page */ });
+  }
+
   try {
     const pos = await getPosition(book.id); // 0-based
     if (pos.page > 0) readerView.goToPage(pos.page + 1);

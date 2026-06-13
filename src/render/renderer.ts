@@ -14,6 +14,13 @@
 import { createReader, type Reader } from "../core/reader.js";
 import { TextLayer } from "pdfjs-dist";
 import type { PDFPageProxy, PDFDocumentProxy } from "pdfjs-dist";
+import {
+  buildChapters,
+  nextChapterStart,
+  prevChapterStart,
+  type ChapterSpan,
+} from "../core/chapters.js";
+import type { OutlineNode } from "../core/outline.js";
 
 // Vite ?url imports are typed via vite/client as string; cast kept for clarity.
 import _workerUrl from "pdfjs-dist/build/pdf.worker.mjs?url";
@@ -93,6 +100,12 @@ export interface InitReaderResult {
    * fires onDocumentOpen. Resolves with the page count.
    */
   openBytes(bytes: Uint8Array): Promise<{ numPages: number }>;
+  /**
+   * Supply the parsed outline so the reader can derive chapter spans and
+   * enable the Previous chapter / Next chapter buttons (Issue #12).
+   * Call after openBytes + parseOutline completes.
+   */
+  setOutline(outline: OutlineNode[]): void;
 }
 
 export interface InitReaderOptions {
@@ -120,6 +133,8 @@ export async function initReader(
   // Elements expected in index.html
   const prevBtn = container.querySelector<HTMLButtonElement>("#btn-prev");
   const nextBtn = container.querySelector<HTMLButtonElement>("#btn-next");
+  const prevChapterBtn = container.querySelector<HTMLButtonElement>("#btn-prev-chapter");
+  const nextChapterBtn = container.querySelector<HTMLButtonElement>("#btn-next-chapter");
   const pageInput = container.querySelector<HTMLInputElement>("#page-input");
   const pageIndicator =
     container.querySelector<HTMLElement>("#page-indicator");
@@ -150,6 +165,9 @@ export async function initReader(
   const safeCanvasContainer: HTMLElement = canvasContainer;
 
   const reader: Reader = createReader({ workerSrc: WORKER_URL });
+
+  // Chapter spans (Issue #12) — populated via setOutline() after openBytes.
+  let chapters: ChapterSpan[] = [];
 
   // ------------------------------------------------------------------
   // Per-page slot state
@@ -402,6 +420,15 @@ export async function initReader(
     const total = reader.pdfDocument?.numPages ?? "?";
     safePageIndicator.textContent = `Page ${reader.position.page} of ${total}`;
     safePageInput.value = String(reader.position.page);
+    updateChapterButtons();
+  }
+
+  /** Enable/disable chapter nav buttons based on whether prev/next chapters exist. */
+  function updateChapterButtons(): void {
+    if (!prevChapterBtn || !nextChapterBtn) return;
+    const page = reader.position.page;
+    prevChapterBtn.disabled = chapters.length === 0 || prevChapterStart(chapters, page) === null;
+    nextChapterBtn.disabled = chapters.length === 0 || nextChapterStart(chapters, page) === null;
   }
 
   /** Notify subscribers (resume-position persistence) that Position changed. */
@@ -441,6 +468,20 @@ export async function initReader(
       emitPosition();
       maybeClearMarks(reader.position.page);
     }
+  });
+
+  // Chapter navigation buttons (Issue #12).
+  // These are optional elements (disabled attr set in HTML); wire only when present.
+  prevChapterBtn?.addEventListener("click", () => {
+    const target = prevChapterStart(chapters, reader.position.page);
+    if (target === null) return;
+    publicGoToPage(target);
+  });
+
+  nextChapterBtn?.addEventListener("click", () => {
+    const target = nextChapterStart(chapters, reader.position.page);
+    if (target === null) return;
+    publicGoToPage(target);
   });
 
   // ------------------------------------------------------------------
@@ -668,6 +709,11 @@ export async function initReader(
     markNarrating,
     clearNarrating,
     openBytes,
+    setOutline(outline: OutlineNode[]): void {
+      const total = reader.pdfDocument?.numPages ?? 0;
+      chapters = buildChapters(outline, total);
+      updateChapterButtons();
+    },
   };
 }
 
