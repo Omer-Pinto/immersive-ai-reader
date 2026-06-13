@@ -5,7 +5,7 @@ Non-negotiable (from CLAUDE.md):
   - Faithful reading order.
   - Strip running headers/footers and page-number lines.
   - Rejoin hyphenation (ASCII '-' and Unicode U+2010).
-  - Exclude figure/table captions (lines starting "Figure" / "Table N...").
+  - Include figure/table caption text in the spoken stream (Issue #9).
   - Exclude code blocks from the spoken stream.
 
 Implementation:
@@ -20,14 +20,16 @@ Implementation:
     they are included and narrated with a pause separator (Issue #2).
   - Footnotes (superscript-sized body text at ≤8pt) are also excluded.
   - Figure/Table captions: italic body font blocks whose first line starts
-    with "Figure" or "Table".
+    with "Figure" or "Table" — now included in narration (Issue #9).
   - Hyphen-at-end-of-line rejoining: strip the hyphen character (ASCII 0x2D
     or Unicode U+2010) immediately followed by a newline and merge the two
     parts of the word.
   - Headings/sub-titles: blocks that use the display/heading font at sizes
-    above _HEADING_MIN_SIZE are narrated as their own paragraph (terminated
-    with a period if they lack ending punctuation) followed by a blank line
-    so TTS produces a natural sentence-boundary pause before body text.
+    above _HEADING_MIN_SIZE are narrated as their own paragraph, preceded by
+    the spoken word "Title" so the listener knows a heading is coming (Issue
+    #10), terminated with a period, and followed by the sentinel string
+    "__HEADING_PAUSE__" on its own line so tts.py inserts an audible silence
+    gap before the following body text (Issue #10).
 """
 
 from __future__ import annotations
@@ -225,8 +227,8 @@ def _normalize_heading_text(text: str) -> str:
     """Clean up heading text for natural TTS reading.
 
     Handles concatenated part/chapter numbers (e.g. "PART IUnderstanding...").
-    Ensures the heading ends with a sentence-terminating period so TTS
-    produces a sentence-boundary pause before the following body text.
+    Prepends the spoken word "Title" so the listener knows a heading is coming
+    (Issue #10).  Ensures the heading ends with a sentence-terminating period.
     """
     text = text.strip()
     if not text:
@@ -238,7 +240,8 @@ def _normalize_heading_text(text: str) -> str:
     # Ensure ends with sentence punctuation so TTS pauses after
     if text and text[-1] not in ".!?":
         text = text + "."
-    return text
+    # Announce heading to the listener (Issue #10)
+    return "Title. " + text
 
 
 # ---------------------------------------------------------------------------
@@ -322,9 +325,10 @@ def extract_narration_text(
       2. Skip code blocks (monospace font).
       3. Skip footer/header blocks (small display font, ≤9.5pt).
       4. Skip footnote blocks (very small body font).
-      5. Skip figure/table caption blocks.
-      6. Heading blocks (display font at >11.5pt) are included and marked as
-         their own paragraph with a period terminator so TTS pauses after them.
+      5. Figure/table caption blocks ARE now included in reading order (Issue #9).
+      6. Heading blocks (display font at >11.5pt) are included, announced with
+         "Title. " prefix, and followed by the "__HEADING_PAUSE__" sentinel
+         paragraph so tts.py inserts audible silence before body text (Issue #10).
       7. Collect remaining text in reading order (blocks are already sorted
          top-to-bottom by PyMuPDF).
       8. After collecting all pages, rejoin hyphenated line-breaks.
@@ -348,8 +352,8 @@ def extract_narration_text(
                     continue
                 if _block_is_footnote(block):
                     continue
-                if _block_is_caption(block):
-                    continue
+                # Note: _block_is_caption is no longer skipped — caption text
+                # is included in the narration stream (Issue #9).
 
                 # Collect all text from this block, inserting a newline between
                 # lines so that hyphen-rejoin and plain-line-break normalisation
@@ -365,12 +369,15 @@ def extract_narration_text(
                 if not block_text.strip():
                     continue
 
-                # Heading blocks: emit as their own sentence-terminated
-                # paragraph so TTS inserts a natural pause before body text.
+                # Heading blocks: announce with "Title. " prefix, emit as their
+                # own sentence-terminated paragraph, then emit the
+                # __HEADING_PAUSE__ sentinel so tts.py inserts an audible
+                # silence gap before the following body text (Issue #10).
                 if _block_is_heading(block):
                     heading = _normalize_heading_text(block_text)
                     if heading:
                         chunks.append(heading)
+                        chunks.append("__HEADING_PAUSE__")
                 else:
                     chunks.append(block_text)
 
