@@ -168,6 +168,10 @@
         align-items: center;
         padding: 1.5rem 1.5rem;
         gap: 1.5rem;
+        /* Prevent the flex gap / padding between pages from being swept into
+           a cross-page text selection (text within .textLayer spans overrides
+           this with user-select:text). */
+        user-select: none;
       }
       #page-scroll.active {
         display: flex;

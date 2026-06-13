@@ -267,7 +267,13 @@ export async function initReader(
         endOfContent.className = "endOfContent";
         textLayerDiv.appendChild(endOfContent);
         textLayerDiv.addEventListener("pointerdown", () => {
-          textLayerDiv.classList.add("selecting");
+          // Mark ALL text layers as `selecting`, not just this page's.
+          // This expands every page's .endOfContent backstop to cover its
+          // full area (top:0), so cross-page drags don't pull in the empty
+          // margins/gaps on other pages and flood them with selection color.
+          for (const tl of safePageScroll.querySelectorAll(".textLayer")) {
+            tl.classList.add("selecting");
+          }
         });
 
         slot.el.appendChild(textLayerDiv);
@@ -562,20 +568,41 @@ export async function initReader(
    * into the question box), so we mirror it with our own overlay rects that
    * stay until the selection is cleared.
    */
-  function paintSelection(range: Range, page: number): void {
+  function paintSelection(range: Range, _page: number): void {
     for (const el of safePageScroll.querySelectorAll(".selection-mark")) el.remove();
-    const slot = slots[page - 1];
-    if (!slot) return;
-    const origin = slot.el.getBoundingClientRect();
+
+    // Collect all page-slot bounding rects once (avoids repeated layout hits).
+    const slotRects = slots.map((s) => ({
+      slot: s,
+      rect: s.el.getBoundingClientRect(),
+    }));
+
     for (const r of range.getClientRects()) {
-      if (r.width < 1 || r.height < 1) continue;
+      // Skip zero/sub-pixel rects.
+      if (r.width < 2 || r.height < 2) continue;
+
+      // Find which page slot contains the vertical center of this rect.
+      // This correctly attributes rects that span a page break to their page,
+      // and skips any rect that falls in the inter-page gap (no slot owns it).
+      const cy = r.top + r.height / 2;
+      const owner = slotRects.find(
+        ({ rect }) => cy >= rect.top && cy <= rect.bottom
+      );
+      if (!owner) continue;
+
+      // Skip rects that are as wide as the page slot — those come from
+      // block-level container elements (the textLayer div itself, markedContent
+      // wrappers, etc.) not from individual text glyphs. A text-glyph rect is
+      // always narrower than the full column.
+      if (r.width >= owner.rect.width * 0.9) continue;
+
       const mark = document.createElement("div");
       mark.className = "selection-mark";
-      mark.style.left = `${r.left - origin.left}px`;
-      mark.style.top = `${r.top - origin.top}px`;
+      mark.style.left = `${r.left - owner.rect.left}px`;
+      mark.style.top = `${r.top - owner.rect.top}px`;
       mark.style.width = `${r.width}px`;
       mark.style.height = `${r.height}px`;
-      slot.el.appendChild(mark);
+      owner.slot.el.appendChild(mark);
     }
   }
 
