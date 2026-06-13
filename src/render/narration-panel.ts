@@ -14,7 +14,8 @@
  * pages are 0-based; the reader is 1-based — this module owns the ±1 mapping.
  */
 import type { Reader } from "../core/reader.js";
-import { getNarrationPlan, pageChunkUrl, recordNarration } from "../core/api.js";
+import type { Section } from "../core/api.js";
+import { getNarrationPlan, pageChunkUrl, recordNarration, getSections } from "../core/api.js";
 
 // ------------------------------------------------------------------
 // Types
@@ -96,10 +97,14 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
   const recordFromEl = bar.querySelector<HTMLInputElement>("#narrate-record-from")!;
   const recordToEl = bar.querySelector<HTMLInputElement>("#narrate-record-to")!;
   const recordBtn = bar.querySelector<HTMLButtonElement>("#narrate-record-btn")!;
+  const recordScopeSel = bar.querySelector<HTMLSelectElement>("#narrate-record-scope")!;
 
   // ---- Bound book ----
   let bookId: number | null = null;
   let pageCount = 0;
+  // ---- Section cache for Record chapter modes ----
+  let cachedSections: Section[] = [];
+  let sectionsFetchedForBook: number | null = null;
 
   // ---- Narration state ----
   let status: Status = "idle";
@@ -152,22 +157,94 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
   // Record: synthesize page range → downloadable WAV
   // ------------------------------------------------------------------
 
-  function updateRecordControls(): void {
-    recordBtn.disabled = bookId === null;
-    recordFromEl.disabled = bookId === null;
-    recordToEl.disabled = bookId === null;
-    if (bookId !== null && pageCount > 0) {
-      recordFromEl.max = String(pageCount);
-      recordToEl.max = String(pageCount);
-      if (!recordFromEl.value) recordFromEl.value = "1";
-      if (!recordToEl.value) recordToEl.value = String(pageCount);
+  /** Fetch sections for the current book (cached; no-op if already fetched). */
+  async function ensureSections(): Promise<void> {
+    if (bookId === null) return;
+    if (sectionsFetchedForBook === bookId) return;
+    try {
+      cachedSections = await getSections(bookId);
+      sectionsFetchedForBook = bookId;
+    } catch {
+      cachedSections = [];
     }
   }
 
+  /**
+   * Find the top-level section (chapter) that contains `page` (1-based).
+   * Sections from the backend use 0-based pages; convert when comparing.
+   */
+  function chapterForPage(page1: number): Section | null {
+    const page0 = page1 - 1; // backend is 0-based
+    // Prefer the deepest matching section at level 1 (chapter-level TOC entries)
+    // or, if none, the deepest at any level.
+    let best: Section | null = null;
+    for (const s of cachedSections) {
+      if (page0 >= s.start_page && page0 <= s.end_page) {
+        if (best === null || s.level <= best.level) {
+          best = s;
+        }
+      }
+    }
+    return best;
+  }
+
+  function updateRecordControls(): void {
+    const disabled = bookId === null;
+    recordBtn.disabled = disabled;
+    recordScopeSel.disabled = disabled;
+    const isRange = recordScopeSel.value === "range";
+    recordFromEl.disabled = disabled || !isRange;
+    recordToEl.disabled = disabled || !isRange;
+    if (bookId !== null && pageCount > 0) {
+      recordFromEl.max = String(pageCount);
+      recordToEl.max = String(pageCount);
+      // Default to the reader's current page (1-based)
+      const currentPage = reader.position.page;
+      if (!recordFromEl.dataset["userSet"]) recordFromEl.value = String(currentPage);
+      if (!recordToEl.dataset["userSet"]) recordToEl.value = String(currentPage);
+    }
+  }
+
+  // Mark a page input as user-modified so we stop auto-defaulting it.
+  recordFromEl.addEventListener("input", () => { recordFromEl.dataset["userSet"] = "1"; });
+  recordToEl.addEventListener("input", () => { recordToEl.dataset["userSet"] = "1"; });
+
+  /** Compute the [from, to] (1-based, inclusive) page range from the current scope selection. */
+  async function resolveRecordRange(): Promise<{ from: number; to: number } | null> {
+    if (bookId === null) return null;
+    const scope = recordScopeSel.value;
+    if (scope === "range") {
+      const from = Math.max(1, parseInt(recordFromEl.value, 10) || 1);
+      const to = Math.min(pageCount, parseInt(recordToEl.value, 10) || pageCount);
+      return { from, to };
+    }
+    // Chapter-based scopes: fetch sections first.
+    await ensureSections();
+    const currentPage = reader.position.page; // 1-based
+    const chapter = chapterForPage(currentPage);
+    if (!chapter) {
+      // No section found — fall back to current page only.
+      return { from: currentPage, to: currentPage };
+    }
+    // Backend pages are 0-based; convert to 1-based for display/record.
+    const chapterStart = chapter.start_page + 1;
+    const chapterEnd = chapter.end_page + 1;
+    if (scope === "entire-chapter") {
+      return { from: chapterStart, to: chapterEnd };
+    }
+    // scope === "rest-of-chapter"
+    return { from: currentPage, to: chapterEnd };
+  }
+
+  recordScopeSel.addEventListener("change", () => {
+    updateRecordControls();
+  });
+
   recordBtn.addEventListener("click", async () => {
     if (bookId === null) return;
-    const from = Math.max(1, parseInt(recordFromEl.value, 10) || 1);
-    const to = Math.min(pageCount, parseInt(recordToEl.value, 10) || pageCount);
+    const range = await resolveRecordRange();
+    if (!range) return;
+    const { from, to } = range;
     if (from > to) {
       statusEl.textContent = "Record: start page must be <= end page.";
       return;
@@ -471,12 +548,22 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
   }
 
   // Relative seek: move currentTime by delta seconds, clamped to [0, loaded].
+  //
+  // We use `parseFloat(seek.value)` — the seek bar's last committed value — as
+  // the source of truth for the current playback position. This avoids reading
+  // `audio.currentTime` directly, which is unreliable immediately after a seek:
+  // `audio.load()` (called inside `playChunk`) resets `currentTime` to 0
+  // asynchronously, so two rapid presses of the same button would both read 0
+  // and produce the same target → only the first press appears to work.
+  // `seek.value` is updated synchronously by `setElapsed()` on every committed
+  // seek and on every `timeupdate`, so it always reflects the intended position.
   function relativeSeek(delta: number): void {
     if (status === "idle") return;
-    const currentPageTime = cumulativeBefore(currentChunk) + audio.currentTime;
+    // Committed position: either the scrub-in-progress value or the seek bar.
+    const currentPos = scrubbing ? scrubValue : parseFloat(seek.value);
     let totalLoaded = 0;
     for (const c of chunks) totalLoaded += c?.duration || 0;
-    const newTarget = Math.max(0, Math.min(totalLoaded, currentPageTime + delta));
+    const newTarget = Math.max(0, Math.min(totalLoaded, currentPos + delta));
     seekTo(newTarget);
   }
 
@@ -523,12 +610,24 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
       stopPlayback("");
       bookId = id;
       pageCount = count;
+      // Reset section cache whenever a new book is bound.
+      if (sectionsFetchedForBook !== id) {
+        cachedSections = [];
+        sectionsFetchedForBook = null;
+      }
+      // Reset user-set flags so page inputs default to current reader position.
+      delete recordFromEl.dataset["userSet"];
+      delete recordToEl.dataset["userSet"];
       updateControls();
     },
     reset(): void {
       stopPlayback("");
       bookId = null;
       pageCount = 0;
+      cachedSections = [];
+      sectionsFetchedForBook = null;
+      delete recordFromEl.dataset["userSet"];
+      delete recordToEl.dataset["userSet"];
       updateControls();
     },
   };
@@ -565,6 +664,11 @@ function buildBarHTML(): string {
       </label>
       <label class="narrate-field"><input id="narrate-follow" type="checkbox" checked /> Follow</label>
       <span class="narrate-record-group">
+        <select id="narrate-record-scope" class="narrate-select narrate-record-scope" aria-label="Record scope" title="Recording scope" disabled>
+          <option value="range">Range</option>
+          <option value="rest-of-chapter">Rest of chapter</option>
+          <option value="entire-chapter">Entire chapter</option>
+        </select>
         <input id="narrate-record-from" class="narrate-page-input" type="number" min="1" value="1" aria-label="Record from page" title="Record from page" />
         <span class="narrate-record-sep">–</span>
         <input id="narrate-record-to" class="narrate-page-input" type="number" min="1" value="1" aria-label="Record to page" title="Record to page" />
@@ -673,6 +777,7 @@ function injectStyles(): void {
     }
     .narrate-page-input:disabled { opacity: 0.45; }
     .narrate-record-sep { font-size: 0.82rem; color: #c0c0d0; }
+    .narrate-record-scope { min-width: 6.5rem; }
   `;
   document.head.appendChild(style);
 }
