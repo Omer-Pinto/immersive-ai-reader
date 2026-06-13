@@ -1,5 +1,5 @@
 /**
- * theme.ts — Selectable color schemes (Issue #13).
+ * theme.ts — Selectable color schemes (Issue #13, refined in #22).
  *
  * Owns:
  *   - The canonical scheme table (CSS variable values per theme).
@@ -24,6 +24,8 @@
  *   --accent2        secondary accent (green "add book" / narration primary)
  *   --accent2-hover  hover of accent2
  *   --selection-bg   text-layer ::selection background (rgba)
+ *   --pdf-filter     CSS filter applied to PDF canvas (Issue #21)
+ *                    "none" for light/paper themes; invert/hue-rotate for dark ones
  */
 
 // ------------------------------------------------------------------
@@ -35,7 +37,8 @@ export interface ThemeScheme {
   vars: Record<string, string>;
 }
 
-/** The "Midnight Blue" defaults match the original hardcoded colours exactly. */
+/** The "Midnight Blue" defaults match the original hardcoded colours exactly.
+ *  This theme is the DEFAULT and must never be altered or removed. */
 const MIDNIGHT_BLUE: ThemeScheme = {
   label: "Midnight Blue",
   vars: {
@@ -49,12 +52,17 @@ const MIDNIGHT_BLUE: ThemeScheme = {
     "--accent2": "#1e7a4d",
     "--accent2-hover": "#259660",
     "--selection-bg": "rgba(80,140,240,0.45)",
+    // Dark theme: invert the PDF canvas so white pages become dark, then
+    // hue-rotate 180° to restore natural colours in images/charts.
+    "--pdf-filter": "invert(1) hue-rotate(180deg)",
   },
 };
 
 export const THEMES: Record<string, ThemeScheme> = {
+  // ── Default ──────────────────────────────────────────────────────
   "midnight-blue": MIDNIGHT_BLUE,
 
+  // ── Light / Paper ────────────────────────────────────────────────
   "light": {
     label: "Light",
     vars: {
@@ -68,6 +76,7 @@ export const THEMES: Record<string, ThemeScheme> = {
       "--accent2": "#16a34a",
       "--accent2-hover": "#15803d",
       "--selection-bg": "rgba(37,99,235,0.25)",
+      "--pdf-filter": "none",
     },
   },
 
@@ -84,6 +93,8 @@ export const THEMES: Record<string, ThemeScheme> = {
       "--accent2": "#4a7c40",
       "--accent2-hover": "#3a6232",
       "--selection-bg": "rgba(160,82,45,0.25)",
+      // Warm paper: apply a soft warm tint to PDF pages so they blend with the UI.
+      "--pdf-filter": "sepia(0.35) brightness(0.97)",
     },
   },
 
@@ -100,9 +111,11 @@ export const THEMES: Record<string, ThemeScheme> = {
       "--accent2": "#2aa198",
       "--accent2-hover": "#1d8a82",
       "--selection-bg": "rgba(38,139,210,0.25)",
+      "--pdf-filter": "sepia(0.15) brightness(0.99)",
     },
   },
 
+  // ── Dark ─────────────────────────────────────────────────────────
   "solarized-dark": {
     label: "Solarized Dark",
     vars: {
@@ -116,6 +129,7 @@ export const THEMES: Record<string, ThemeScheme> = {
       "--accent2": "#2aa198",
       "--accent2-hover": "#1d8a82",
       "--selection-bg": "rgba(38,139,210,0.35)",
+      "--pdf-filter": "invert(1) hue-rotate(180deg) brightness(0.88)",
     },
   },
 
@@ -132,6 +146,7 @@ export const THEMES: Record<string, ThemeScheme> = {
       "--accent2": "#50fa7b",
       "--accent2-hover": "#38d461",
       "--selection-bg": "rgba(189,147,249,0.3)",
+      "--pdf-filter": "invert(1) hue-rotate(180deg) brightness(0.9)",
     },
   },
 
@@ -148,6 +163,7 @@ export const THEMES: Record<string, ThemeScheme> = {
       "--accent2": "#a3be8c",
       "--accent2-hover": "#8aaa75",
       "--selection-bg": "rgba(136,192,208,0.3)",
+      "--pdf-filter": "invert(1) hue-rotate(180deg) brightness(0.88)",
     },
   },
 
@@ -164,38 +180,7 @@ export const THEMES: Record<string, ThemeScheme> = {
       "--accent2": "#b8bb26",
       "--accent2-hover": "#98971a",
       "--selection-bg": "rgba(250,189,47,0.25)",
-    },
-  },
-
-  "monokai": {
-    label: "Monokai",
-    vars: {
-      "--bg": "#272822",
-      "--surface": "#1e1f1c",
-      "--surface2": "#3e3d32",
-      "--border": "#49483e",
-      "--text": "#f8f8f2",
-      "--text-muted": "#75715e",
-      "--accent": "#a6e22e",
-      "--accent2": "#66d9e8",
-      "--accent2-hover": "#4ec9d8",
-      "--selection-bg": "rgba(166,226,46,0.25)",
-    },
-  },
-
-  "one-dark": {
-    label: "One Dark",
-    vars: {
-      "--bg": "#282c34",
-      "--surface": "#21252b",
-      "--surface2": "#2c313c",
-      "--border": "#3e4451",
-      "--text": "#abb2bf",
-      "--text-muted": "#5c6370",
-      "--accent": "#61afef",
-      "--accent2": "#98c379",
-      "--accent2-hover": "#7aad5f",
-      "--selection-bg": "rgba(97,175,239,0.25)",
+      "--pdf-filter": "invert(1) hue-rotate(180deg) brightness(0.87)",
     },
   },
 
@@ -212,6 +197,7 @@ export const THEMES: Record<string, ThemeScheme> = {
       "--accent2": "#9ece6a",
       "--accent2-hover": "#84b84f",
       "--selection-bg": "rgba(122,162,247,0.25)",
+      "--pdf-filter": "invert(1) hue-rotate(180deg) brightness(0.9)",
     },
   },
 
@@ -228,22 +214,24 @@ export const THEMES: Record<string, ThemeScheme> = {
       "--accent2": "#a6e3a1",
       "--accent2-hover": "#8dcf89",
       "--selection-bg": "rgba(137,180,250,0.25)",
+      "--pdf-filter": "invert(1) hue-rotate(180deg) brightness(0.9)",
     },
   },
 
-  "github-light": {
-    label: "GitHub Light",
+  "high-contrast": {
+    label: "High Contrast",
     vars: {
-      "--bg": "#ffffff",
-      "--surface": "#f6f8fa",
-      "--surface2": "#eaeef2",
-      "--border": "#d0d7de",
-      "--text": "#1f2328",
-      "--text-muted": "#57606a",
-      "--accent": "#0969da",
-      "--accent2": "#1a7f37",
-      "--accent2-hover": "#15682d",
-      "--selection-bg": "rgba(9,105,218,0.2)",
+      "--bg": "#000000",
+      "--surface": "#0a0a0a",
+      "--surface2": "#1a1a1a",
+      "--border": "#ffffff",
+      "--text": "#ffffff",
+      "--text-muted": "#cccccc",
+      "--accent": "#ffff00",
+      "--accent2": "#00ff88",
+      "--accent2-hover": "#00cc6e",
+      "--selection-bg": "rgba(255,255,0,0.4)",
+      "--pdf-filter": "invert(1) hue-rotate(180deg)",
     },
   },
 };

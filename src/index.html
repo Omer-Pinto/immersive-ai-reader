@@ -22,6 +22,17 @@
         --accent2:       #1e7a4d;
         --accent2-hover: #259660;
         --selection-bg:  rgba(80,140,240,0.45);
+        /* Issue #21: per-theme PDF canvas filter. Dark themes set this to
+           invert(1) hue-rotate(180deg) [+ optional brightness adjustment].
+           Light/paper themes use "none". Midnight Blue default is dark. */
+        --pdf-filter:    invert(1) hue-rotate(180deg);
+      }
+
+      /* Issue #21: Apply the per-theme filter to every rendered PDF canvas.
+         This is the ONLY change needed for dark-mode PDF rendering — no JS,
+         no renderer edits. Light themes set --pdf-filter:none in theme.ts. */
+      #canvas-container canvas {
+        filter: var(--pdf-filter, none);
       }
 
       *,
@@ -219,7 +230,9 @@
         <div id="reader-column">
           <header>
             <button id="btn-library" aria-label="Back to library">&#8592; Library</button>
-            <h1>Immersive AI Reader Companion</h1>
+            <!-- Issue #23: book title shown when a book is open.
+                 Populated by main.ts via #book-title. Initially hidden. -->
+            <h1 id="book-title" aria-label="Currently open book" hidden></h1>
             <!-- Kept for the renderer's programmatic open path; books open from
                  the Library, so this input is hidden. -->
             <input type="file" id="open-file" accept=".pdf" />
