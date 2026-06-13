@@ -178,6 +178,35 @@ _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?\n])\s*")
 # Examples:  ". . . . . . . 47"  →  "47"   or just removed if no trailing number.
 _DOT_LEADER_RE = re.compile(r"(?:\.\s){2,}\.?")
 
+# ---------------------------------------------------------------------------
+# Issue #19 — narration text normalization regexes
+# ---------------------------------------------------------------------------
+#
+# These correct common TTS mis-reads BEFORE chunking / phonemization.
+# Applied in _normalize_for_tts(), called from _preprocess_for_tts().
+
+# (1) Numbers with thousands-separator commas: "800,000" → "800000".
+# Matches a digit, an optional comma-separated triplet sequence, so
+# "800,000" → "800000", "1,234,567" → "1234567", but "yes, 42" is untouched
+# (no comma immediately followed by exactly three digits preceded by a digit).
+_NUMBER_COMMA_RE = re.compile(r"(\d),(\d{3})")
+
+# (2) Dotted identifiers: "transformers.pipeline" → "transformers dot pipeline".
+# Matches lowercase-or-digit word, literal dot, lowercase-or-digit word, but
+# only when the dot is NOT preceded/followed by a space (so "Dr. Smith" and
+# sentence-terminal ". " are untouched).  We require at least one lowercase
+# letter on each side to avoid matching version numbers like "3.14" (those read
+# fine as decimal fractions) while still catching "module.function" patterns.
+# The substitution inserts " dot " so the two parts remain one phrase and the
+# dot is spoken rather than triggering a sentence pause.
+_DOTTED_IDENT_RE = re.compile(
+    r"(?<=[a-z\d])\.(?=[a-z])"   # lowercase/digit THEN dot THEN lowercase (no spaces)
+)
+
+# (3) Parenthetical plural: "GPU(s)" → "GPUs", "token(s)" → "tokens".
+# Matches a word boundary-adjacent "(s)" or "(S)" suffix and drops the parens.
+_PAREN_PLURAL_RE = re.compile(r"\(([sS])\)")
+
 
 # ---------------------------------------------------------------------------
 # Lazy-loaded tokenizer singleton (for phoneme counting during chunking)
@@ -255,24 +284,78 @@ def _phonemize(text: str, lang: str = DEFAULT_LANG) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _preprocess_for_tts(text: str) -> str:
-    """Strip visual artifacts that expand to pathologically many phonemes.
+def _normalize_for_tts(text: str) -> str:
+    """Normalize text so kokoro reads it naturally (Issue #19).
 
-    Specifically removes PDF TOC dot-leaders (".. . . . . .") which Kokoro
-    phonemizes as a long stream of stop consonants, blowing through the 509-
-    phoneme limit even for short chunks.  The resulting space is collapsed so
-    surrounding words still read naturally.
+    Applied BEFORE chunking and phonemization so every code path (streaming
+    and recording) benefits from the same corrections.
+
+    Transformations (in order):
+    1. Thousands-separator commas in numbers: ``800,000`` → ``800000``.
+       Kokoro reads ``800,000`` as "eight hundred, comma, zero zero zero";
+       stripping the comma gives "eight hundred thousand".
+    2. Dotted identifiers: ``transformers.pipeline`` → ``transformers dot pipeline``.
+       A bare dot between two lowercase words is treated as a sentence boundary
+       by the sentence splitter, inserting a long pause.  Replacing it with
+       " dot " keeps it as one phrase and names the dot explicitly.
+    3. Parenthetical plural: ``GPU(s)`` → ``GPUs``.
+       Kokoro reads the parens literally as "GEE PEE YOU … S"; stripping them
+       gives the natural plural form.
+
+    This function intentionally does NOT handle version numbers like "3.14"
+    (a digit.digit pattern is left alone — kokoro reads them as decimals).
+
+    Examples
+    --------
+    >>> _normalize_for_tts("800,000 parameters")
+    '800000 parameters'
+    >>> _normalize_for_tts("transformers.pipeline('text')")
+    'transformers dot pipeline(\\'text\\')'
+    >>> _normalize_for_tts("GPU(s) are fast")
+    'GPUs are fast'
+    """
+    # (1) Thousands-separator commas.  Apply repeatedly for multi-group numbers
+    #     like "1,234,567" (each pass removes one comma).
+    prev = None
+    while prev != text:
+        prev = text
+        text = _NUMBER_COMMA_RE.sub(r"\1\2", text)
+
+    # (2) Dotted identifiers — replace the dot with " dot ".
+    text = _DOTTED_IDENT_RE.sub(" dot ", text)
+
+    # (3) Parenthetical plural suffix — drop the parens, keep the letter.
+    text = _PAREN_PLURAL_RE.sub(r"\1", text)
+
+    return text
+
+
+def _preprocess_for_tts(text: str) -> str:
+    """Strip visual artifacts and normalize text for natural TTS reading.
+
+    Applies two passes:
+    1. ``_normalize_for_tts`` — corrects mis-read patterns (Issue #19):
+       thousands-separator commas, dotted identifiers, parenthetical plurals.
+    2. Dot-leader removal — strips PDF TOC artifacts (".. . . . . .") that
+       expand to pathologically many phonemes.
 
     Examples
     --------
     >>> _preprocess_for_tts("Chapter 1. . . . . . . 3")
     'Chapter 1. 3'
-    >>> _preprocess_for_tts("No leaders here.")
-    'No leaders here.'
+    >>> _preprocess_for_tts("800,000 tokens")
+    '800000 tokens'
+    >>> _preprocess_for_tts("transformers.pipeline")
+    'transformers dot pipeline'
+    >>> _preprocess_for_tts("GPU(s)")
+    'GPUs'
     """
+    # Normalizations first (before dot-leader removal so the leader regex
+    # doesn't accidentally match dotted identifiers).
+    cleaned = _normalize_for_tts(text)
     # Replace each dot-leader run with a single space so surrounding words
     # don't concatenate.
-    cleaned = _DOT_LEADER_RE.sub(" ", text)
+    cleaned = _DOT_LEADER_RE.sub(" ", cleaned)
     # Collapse runs of whitespace (but preserve single newlines between blocks).
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
     # Strip leading/trailing whitespace
