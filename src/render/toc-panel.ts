@@ -122,26 +122,58 @@ export function initTocPanel(opts: TocPanelOptions): TocController {
   // Contents toggle button in the reader's header
   // ------------------------------------------------------------------
   const header = readerColumn.querySelector<HTMLElement>("header");
+
+  // Helper: open or close the panel and keep ARIA/class in sync.
+  function setPanelOpen(open: boolean): void {
+    panel.classList.toggle("toc-panel--open", open);
+    panel.setAttribute("aria-hidden", open ? "false" : "true");
+    const toggleBtn = header?.querySelector<HTMLButtonElement>("#btn-toc-toggle");
+    if (toggleBtn) {
+      toggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
+      toggleBtn.classList.toggle("toc-toggle--active", open);
+    }
+  }
+
   if (header) {
     const toggleBtn = document.createElement("button");
     toggleBtn.id = "btn-toc-toggle";
     toggleBtn.setAttribute("aria-controls", "toc-panel");
     toggleBtn.setAttribute("aria-expanded", "false");
-    toggleBtn.textContent = "Contents";
-    // Insert as the second child (after the h1)
-    const h1 = header.querySelector("h1");
-    if (h1 && h1.nextSibling) {
-      header.insertBefore(toggleBtn, h1.nextSibling);
+    toggleBtn.setAttribute("aria-label", "Contents");
+    toggleBtn.setAttribute("title", "Contents");
+    // ≡ — a clean "list / contents" glyph (U+2261 identical-to / triple bar)
+    toggleBtn.textContent = "≡";
+
+    // Insert right after #btn-library (before #header-title-group) so it sits
+    // at the far-left of the header. Falls back to appendChild if the anchor
+    // is not found (e.g. tests that stub the DOM).
+    const titleGroup = header.querySelector<HTMLElement>("#header-title-group");
+    if (titleGroup) {
+      header.insertBefore(toggleBtn, titleGroup);
     } else {
       header.appendChild(toggleBtn);
     }
 
     toggleBtn.addEventListener("click", () => {
-      const isOpen = panel.classList.toggle("toc-panel--open");
-      panel.setAttribute("aria-hidden", isOpen ? "false" : "true");
-      toggleBtn.setAttribute("aria-expanded", isOpen ? "true" : "false");
-      toggleBtn.classList.toggle("toc-toggle--active", isOpen);
+      const isOpen = !panel.classList.contains("toc-panel--open");
+      setPanelOpen(isOpen);
     });
+  }
+
+  // ------------------------------------------------------------------
+  // Close (×) button inside the panel header
+  // ------------------------------------------------------------------
+  const tocHeader = panel.querySelector<HTMLElement>(".toc-header");
+  if (tocHeader) {
+    const closeBtn = document.createElement("button");
+    closeBtn.className = "toc-close-btn";
+    closeBtn.setAttribute("aria-label", "Close contents panel");
+    closeBtn.setAttribute("title", "Close");
+    closeBtn.textContent = "×"; // ×
+    closeBtn.addEventListener("click", () => {
+      setPanelOpen(false);
+    });
+    tocHeader.appendChild(closeBtn);
   }
 
   // ------------------------------------------------------------------
@@ -444,6 +476,10 @@ function injectStyles(): void {
     .toc-header {
       padding: 0 1rem 0.5rem;
       border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
     }
     .toc-title {
       font-size: 0.78rem;
@@ -451,6 +487,30 @@ function injectStyles(): void {
       color: var(--text-muted);
       text-transform: uppercase;
       letter-spacing: 0.04em;
+      flex: 1;
+    }
+    /* Close (×) button inside the panel header */
+    .toc-close-btn {
+      flex-shrink: 0;
+      padding: 0 0.3rem;
+      background: none;
+      border: none;
+      color: var(--text-muted);
+      font-size: 1.1rem;
+      line-height: 1;
+      cursor: pointer;
+      border-radius: 3px;
+      opacity: 0.6;
+      font-family: inherit;
+    }
+    .toc-close-btn:hover {
+      opacity: 1;
+      color: var(--text);
+      background: var(--surface2);
+    }
+    .toc-close-btn:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 1px;
     }
     .toc-content {
       overflow-y: auto;
@@ -553,19 +613,26 @@ function injectStyles(): void {
     button.toc-entry--active:hover {
       background: var(--border);
     }
-    /* Contents toggle button in the header */
+    /* Contents toggle icon button in the header */
     #btn-toc-toggle {
-      padding: 0.4rem 0.9rem;
+      flex-shrink: 0;
+      padding: 0.35rem 0.55rem;
       background: var(--surface2);
       color: var(--text);
       border: none;
       border-radius: 4px;
       cursor: pointer;
-      font-size: 0.85rem;
-      transition: background 0.15s;
+      /* ≡ needs a slightly larger font so it reads clearly as an icon */
+      font-size: 1.15rem;
+      line-height: 1;
+      transition: background 0.15s, color 0.15s;
     }
     #btn-toc-toggle:hover {
       background: var(--border);
+    }
+    #btn-toc-toggle:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
     }
     #btn-toc-toggle.toc-toggle--active {
       background: var(--border);

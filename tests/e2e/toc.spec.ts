@@ -49,9 +49,11 @@ async function showReader(page: import("@playwright/test").Page): Promise<void> 
 // ------------------------------------------------------------------
 
 test.describe("TOC sidebar — Contents button", () => {
-  test("a Contents button is present in the header", async ({ page }) => {
+  test("a Contents icon button is present in the header", async ({ page }) => {
     await showReader(page);
+    // The toggle is now an icon button (≡ glyph) with aria-label="Contents"
     await expect(page.locator("#btn-toc-toggle")).toBeVisible();
+    await expect(page.locator("#btn-toc-toggle")).toHaveAttribute("aria-label", "Contents");
   });
 
   test("TOC panel is hidden by default (not open)", async ({ page }) => {
@@ -60,18 +62,29 @@ test.describe("TOC sidebar — Contents button", () => {
     await expect(page.locator("#toc-panel")).toHaveAttribute("aria-hidden", "true");
   });
 
-  test("clicking Contents toggles the sidebar open", async ({ page }) => {
+  test("clicking the icon toggles the sidebar open", async ({ page }) => {
     await showReader(page);
     await page.locator("#btn-toc-toggle").click();
     await expect(page.locator("#toc-panel")).toHaveAttribute("aria-hidden", "false");
     await expect(page.locator("#toc-panel")).toHaveClass(/toc-panel--open/);
   });
 
-  test("clicking Contents again closes the sidebar", async ({ page }) => {
+  test("clicking the icon again closes the sidebar", async ({ page }) => {
     await showReader(page);
     await page.locator("#btn-toc-toggle").click();
     await page.locator("#btn-toc-toggle").click();
     await expect(page.locator("#toc-panel")).toHaveAttribute("aria-hidden", "true");
+  });
+
+  test("close button (×) inside the panel header closes the sidebar", async ({ page }) => {
+    await showReader(page);
+    // Open the panel via the icon
+    await page.locator("#btn-toc-toggle").click();
+    await expect(page.locator("#toc-panel")).toHaveClass(/toc-panel--open/);
+    // Close via the in-panel × button
+    await page.locator(".toc-close-btn").click();
+    await expect(page.locator("#toc-panel")).toHaveAttribute("aria-hidden", "true");
+    await expect(page.locator("#toc-panel")).not.toHaveClass(/toc-panel--open/);
   });
 });
 
