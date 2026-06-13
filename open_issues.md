@@ -171,7 +171,7 @@ Consider adding fuzzy matching to search (there are libraries for this, e.g. Fus
 ## Round 5 — testing feedback on `enhance_reader` (2026-06-13)
 
 ## 26. Seek buttons STILL broken (4th attempt) — audio repeats / stops
-`[!]` bug — the seek-bar number moved in tests but the AUDIO playback is wrong
+`[x]` done — browser-verified AUDIO continuity: after a +20 cross-chunk seek, global position climbs monotonically (47→55), never pauses, no backward jump. Root cause: a seek didn't stop the old chunk, so its stale `ended` advanced playback from chunk-start; fixed with a seek-token that invalidates stale `ended`.
 
 Real symptoms during playback:
 - Skipping +10s makes the narration **repeat the text starting just after the first skip** (it loops back).
@@ -179,22 +179,22 @@ Real symptoms during playback:
 The bug is in the actual chunked-audio playback after a seek (continuity / chunk-advance), NOT the displayed position. Must verify by monitoring real audio over time after a seek — does it play continuously forward from the target without repeating or stopping?
 
 ## 27. Fuzzy search doesn't work — constant results
-`[!]` bug (from #25)
+`[x]` done — root cause: matched whole sentences at a loose threshold so everything matched. Now a word-token Fuse index, threshold 0.25, globally relevance-sorted.
 
 Fuzzy search returns the same constant results regardless of the query. Either fix it properly (and document how to use it with examples) or remove it entirely.
 
 ## 28. Let the user control the PDF page background (decouple from theme)
-`[ ]` feature (replaces #21 approach)
+`[x]` done — header control: Page background White / Dark / Sepia, independent of theme, persisted.
 
 The per-theme PDF filter only ever makes the page black or white (not theme-colored), and tying it to the theme is confusing. Instead, give the user an explicit control for the **PDF page background (e.g. White / Dark / Sepia)**, independent of the UI theme. Persist it.
 
 ## 29. Theme quality — faithful palettes + readability (UX expert)
-`[!]` bug / polish (refines #13/#22)
+`[x]` done — canonical palettes (Dracula/Nord/Solarized/Gruvbox/Tokyo Night/Catppuccin/…); Play button + controls now WCAG-AA in all 11 themes. Midnight Blue unchanged + default.
 
 Non-default themes are mixed: they don't faithfully match the famous schemes they claim, and about half produce **unreadable text — especially the narration Play button**. Bring in UI/UX expertise: make each non-default theme a faithful, readable palette with proper contrast on ALL controls (play/stop/seek/record buttons, inputs, panels). **Keep Midnight Blue exactly as-is and as the default.**
 
 ## 30. Keep the app name AND show the book title; fix header spacing
-`[ ]` bug (from #23)
+`[x]` done — header shows app name + book title (truncates); spacing tightened.
 
 Adding the book title removed the "Immersive AI Reading Companion" app name — that's the main app name and should stay. Show BOTH the app name and the current book title, laid out nicely. Also there's too much empty space between the Themes button and the search box — fix the header spacing.
 
