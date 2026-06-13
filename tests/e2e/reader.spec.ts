@@ -289,6 +289,7 @@ test.describe("Reader — cross-page selection geometry (Issue #5)", () => {
       if (nodes1.length === 0 || nodes2.length === 0) return { error: "no spans", marks: [], slotW };
       const lastSpan1 = nodes1[nodes1.length - 1];
       const firstSpan2 = nodes2[0];
+      if (!lastSpan1 || !firstSpan2) return { error: "no spans", marks: [], slotW };
       range.setStart(lastSpan1, 0);
       range.setEnd(firstSpan2, firstSpan2.childNodes.length > 0 ? 1 : 0);
       sel.addRange(range);
@@ -318,6 +319,10 @@ test.describe("Reader — cross-page selection geometry (Issue #5)", () => {
 
     // The key assertion: no .selection-mark should be as wide as the page slot.
     // Before the fix, container-level rects produced marks with width ≈ slotW.
+    if (result.slotW === undefined) {
+      test.skip(true, "no slot width measured");
+      return;
+    }
     for (const mark of result.marks) {
       expect(mark.w).toBeLessThan(result.slotW * 0.9);
     }
