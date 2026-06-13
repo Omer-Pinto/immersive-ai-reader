@@ -169,6 +169,11 @@ _NARR_TOKEN_RE = re.compile(
 
 HEADING_VOICE = "af_bella"
 CAPTION_VOICE = "af_sky"
+# Pseudo-voice ID for code blocks (Issue #18).  When _synth_one_chunk_wav
+# encounters __VOICE:code||<text> it uses the service default voice at a
+# reduced speed so code is read slowly and intelligibly.
+CODE_PSEUDO_VOICE = "code"
+CODE_SPEED = 0.72  # ~28% slower than normal prose (1.0)
 
 # Sentence-boundary split pattern: split after . ! ? or a newline.
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?\n])\s*")
@@ -206,7 +211,6 @@ _DOTTED_IDENT_RE = re.compile(
 # (3) Parenthetical plural: "GPU(s)" → "GPUs", "token(s)" → "tokens".
 # Matches a word boundary-adjacent "(s)" or "(S)" suffix and drops the parens.
 _PAREN_PLURAL_RE = re.compile(r"\(([sS])\)")
-
 
 # ---------------------------------------------------------------------------
 # Lazy-loaded tokenizer singleton (for phoneme counting during chunking)
@@ -338,6 +342,10 @@ def _preprocess_for_tts(text: str) -> str:
        thousands-separator commas, dotted identifiers, parenthetical plurals.
     2. Dot-leader removal — strips PDF TOC artifacts (".. . . . . .") that
        expand to pathologically many phonemes.
+
+    Code block text is pre-processed by ``_expand_code_symbols`` in
+    ``extraction.py`` before it is voice-tagged; this function does not need
+    to know it is handling code.
 
     Examples
     --------
@@ -561,6 +569,7 @@ class TTSService:
         phonemes: str,
         voice_array: np.ndarray,
         is_phonemes: bool = True,
+        speed: float = 1.0,
     ) -> np.ndarray:
         """Synthesize one chunk and return the sample array.
 
@@ -576,12 +585,16 @@ class TTSService:
             If True (default), skip Kokoro's internal phonemize() call so this
             method never touches espeak — it only runs the onnxruntime
             inference, which is the part serialized by _SYNTH_LOCK.
+        speed:
+            Kokoro speed multiplier (1.0 = normal, <1.0 = slower).  Code chunks
+            use CODE_SPEED (~0.72) so they are read slowly and intelligibly
+            (Issue #18).
         """
         kokoro = self._get_kokoro()
         samples, _sr = kokoro.create(
             phonemes,
             voice=voice_array,
-            speed=1.0,
+            speed=speed,
             lang=self._lang,
             is_phonemes=is_phonemes,
         )
@@ -708,18 +721,27 @@ class TTSService:
             sf.write(buf, np.zeros(_CAPTION_SILENCE_SAMPLES, dtype=np.float32), 24000, format="WAV")
             return buf.getvalue()
 
-        # Resolve per-segment voice and actual prose text.
+        # Resolve per-segment voice, speed, and actual prose text.
         # chunk_text may be "__VOICE:<voice_id>||<prose>" or plain prose.
+        # Special case: CODE_PSEUDO_VOICE ("code") → default voice at CODE_SPEED
+        # so code blocks are synthesized slowly and intelligibly (Issue #18).
         m = _VOICE_TAG_RE.match(chunk_text)
         if m:
             voice_id = m.group(1)
             prose = m.group(2)
+            if voice_id == CODE_PSEUDO_VOICE:
+                # Code blocks: use the service default voice at reduced speed.
+                voice_id = self._voice
+                speed = CODE_SPEED
+            else:
+                speed = 1.0
         else:
             voice_id = self._voice
             prose = chunk_text
+            speed = 1.0
 
         # Cache key includes the full chunk_text (with voice tag if present) so
-        # heading/caption chunks are cached separately from body chunks.
+        # heading/caption/code chunks are cached separately from body chunks.
         key = hashlib.sha256(
             f"{chunk_text}||{self._lang}".encode("utf-8")
         ).hexdigest()
@@ -739,7 +761,7 @@ class TTSService:
                 return path.read_bytes()
             kokoro = self._get_kokoro()
             voice_array: np.ndarray = kokoro.get_voice_style(voice_id)
-            samples = self._synth_chunk(phonemes, voice_array)
+            samples = self._synth_chunk(phonemes, voice_array, speed=speed)
 
         buf = io.BytesIO()
         sf.write(buf, samples, 24000, format="WAV")  # Kokoro's fixed 24 kHz
