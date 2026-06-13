@@ -229,7 +229,8 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
       return;
     }
     recordBtn.disabled = true;
-    recordBtn.textContent = "⏳ Recording…";
+    recordBtn.classList.add("recording");
+    recordBtn.title = "Recording…";
     statusEl.textContent = `Recording pages ${from}–${to}…`;
     try {
       // Backend uses 0-based pages; UI shows 1-based
@@ -247,7 +248,8 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
       statusEl.textContent = `Record failed: ${err instanceof Error ? err.message : String(err)}`;
     } finally {
       recordBtn.disabled = bookId === null;
-      recordBtn.textContent = "⏺ Record";
+      recordBtn.classList.remove("recording");
+      recordBtn.title = "Record";
     }
   });
 
@@ -624,7 +626,7 @@ function buildBarHTML(): string {
     (s) => `<option value="${s}"${s === 1 ? " selected" : ""}>${s}×</option>`
   ).join("");
   return `
-    <div class="narrate-inner">
+    <div class="narrate-row narrate-row--transport">
       <span class="narrate-title">🔊 Listen</span>
       <button id="narrate-prev" class="narrate-btn" aria-label="Narrate previous page">⏮</button>
       <button id="narrate-play" class="narrate-btn narrate-btn--primary" aria-label="Play narration">▶ Play</button>
@@ -641,10 +643,13 @@ function buildBarHTML(): string {
         <button class="narrate-btn narrate-seek-rel" data-delta="10" aria-label="Seek forward 10 seconds">+10s</button>
         <button class="narrate-btn narrate-seek-rel" data-delta="20" aria-label="Seek forward 20 seconds">+20s</button>
       </span>
+    </div>
+    <div class="narrate-row narrate-row--options">
       <label class="narrate-field">Speed
         <select id="narrate-rate" class="narrate-select" aria-label="Playback speed">${speedOptions}</select>
       </label>
       <label class="narrate-field"><input id="narrate-follow" type="checkbox" checked /> Follow</label>
+      <span class="narrate-divider" aria-hidden="true"></span>
       <span class="narrate-record-group">
         <select id="narrate-record-scope" class="narrate-select narrate-record-scope" aria-label="Record scope" title="Recording scope" disabled>
           <option value="range">Range</option>
@@ -654,7 +659,9 @@ function buildBarHTML(): string {
         <input id="narrate-record-from" class="narrate-page-input" type="number" min="1" value="1" aria-label="Record from page" title="Record from page" />
         <span class="narrate-record-sep">–</span>
         <input id="narrate-record-to" class="narrate-page-input" type="number" min="1" value="1" aria-label="Record to page" title="Record to page" />
-        <button id="narrate-record-btn" class="narrate-btn" aria-label="Record narration to file" disabled>⏺ Record</button>
+        <button id="narrate-record-btn" class="narrate-record-dot" aria-label="Record narration to file" title="Record" disabled>
+          <span class="narrate-record-dot__disc" aria-hidden="true"></span>
+        </button>
       </span>
       <span id="narrate-status" class="narrate-status" aria-live="polite"></span>
       <audio id="narrate-audio" aria-hidden="true"></audio>
@@ -671,96 +678,204 @@ function injectStyles(): void {
   const style = document.createElement("style");
   style.id = "narration-bar-styles";
   style.textContent = `
+    /* ---- Bar shell ---- */
     #narration-bar {
       flex-shrink: 0;
       width: 100%;
-      padding: 0.5rem 1.5rem;
+      padding: 0.3rem 1.5rem;
       background: var(--surface);
       border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
     }
-    .narrate-inner {
+
+    /* ---- Shared row style ---- */
+    .narrate-row {
       display: flex;
       align-items: center;
-      gap: 0.6rem;
-      flex-wrap: wrap;
+      gap: 0.5rem;
+      flex-wrap: nowrap;
+      min-height: 2rem;
     }
+
+    /* Transport row: seek slider eats remaining space */
+    .narrate-row--transport .narrate-seek {
+      flex: 1 1 6rem;
+      min-width: 5rem;
+      accent-color: var(--accent2-hover);
+    }
+
+    /* Options row: status pushed to far right */
+    .narrate-row--options .narrate-status {
+      margin-left: auto;
+    }
+
+    /* ---- Title ---- */
     .narrate-title {
-      font-size: 0.85rem;
+      font-size: 0.82rem;
       font-weight: 600;
       color: var(--accent2-hover);
+      white-space: nowrap;
+      flex-shrink: 0;
     }
+
+    /* ---- Standard buttons ---- */
     .narrate-btn {
-      padding: 0.35rem 0.7rem;
+      padding: 0.3rem 0.6rem;
       background: var(--surface2);
       color: var(--text);
       border: none;
       border-radius: 4px;
       cursor: pointer;
-      font-size: 0.85rem;
+      font-size: 0.82rem;
+      flex-shrink: 0;
     }
     .narrate-btn:hover:not(:disabled) { background: var(--border); }
-    .narrate-btn--primary { background: var(--accent2); color: var(--accent2-text, #111111); }
-    .narrate-btn--primary:hover:not(:disabled) { background: var(--accent2-hover); color: var(--accent2-text, #111111); }
+    .narrate-btn--primary {
+      background: var(--accent2);
+      color: var(--accent2-text, #111111);
+    }
+    .narrate-btn--primary:hover:not(:disabled) {
+      background: var(--accent2-hover);
+      color: var(--accent2-text, #111111);
+    }
     .narrate-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    /* ---- Time displays ---- */
+    .narrate-time {
+      font-size: 0.76rem;
+      color: var(--accent2-hover);
+      font-variant-numeric: tabular-nums;
+      min-width: 2.4rem;
+      text-align: center;
+      flex-shrink: 0;
+    }
+
+    /* ---- Relative seek buttons cluster ---- */
+    .narrate-seek-btns {
+      display: flex;
+      gap: 0.15rem;
+      flex-shrink: 0;
+    }
+    .narrate-seek-btns .narrate-btn {
+      padding: 0.25rem 0.35rem;
+      font-size: 0.72rem;
+      min-width: 2.2rem;
+    }
+
+    /* ---- Form controls ---- */
     .narrate-field {
       display: flex;
       align-items: center;
       gap: 0.3rem;
-      font-size: 0.82rem;
+      font-size: 0.8rem;
       color: var(--text);
-      opacity: 0.8;
+      opacity: 0.85;
+      flex-shrink: 0;
+      white-space: nowrap;
     }
-    .narrate-time {
-      font-size: 0.78rem;
-      color: var(--accent2-hover);
-      font-variant-numeric: tabular-nums;
-      min-width: 2.6rem;
-      text-align: center;
-    }
-    .narrate-seek { flex: 1; min-width: 6rem; accent-color: var(--accent2-hover); }
     .narrate-select {
-      padding: 0.2rem 0.3rem;
+      padding: 0.18rem 0.28rem;
       background: var(--surface2);
       color: var(--text);
       border: 1px solid var(--border);
       border-radius: 4px;
-      font-size: 0.82rem;
-    }
-    .narrate-status {
       font-size: 0.8rem;
-      color: var(--accent);
-      margin-left: auto;
-      min-width: 9rem;
-      text-align: right;
     }
-    .narrate-seek-btns {
-      display: flex;
-      gap: 0.2rem;
+    .narrate-record-scope { min-width: 6rem; }
+
+    /* ---- Vertical divider between options and record group ---- */
+    .narrate-divider {
+      width: 1px;
+      height: 1.2rem;
+      background: var(--border);
+      flex-shrink: 0;
+      margin: 0 0.15rem;
     }
-    .narrate-seek-btns .narrate-btn {
-      padding: 0.3rem 0.45rem;
-      font-size: 0.75rem;
-      min-width: 2.4rem;
-    }
+
+    /* ---- Record group ---- */
     .narrate-record-group {
       display: flex;
       align-items: center;
-      gap: 0.25rem;
-      margin-left: 0.3rem;
+      gap: 0.22rem;
+      flex-shrink: 0;
     }
     .narrate-page-input {
-      width: 3.8rem;
-      padding: 0.2rem 0.3rem;
+      width: 3.4rem;
+      padding: 0.18rem 0.28rem;
       background: var(--surface2);
       color: var(--text);
       border: 1px solid var(--border);
       border-radius: 4px;
-      font-size: 0.82rem;
+      font-size: 0.8rem;
       text-align: center;
     }
     .narrate-page-input:disabled { opacity: 0.45; }
-    .narrate-record-sep { font-size: 0.82rem; color: var(--text); opacity: 0.7; }
-    .narrate-record-scope { min-width: 6.5rem; }
+    .narrate-record-sep {
+      font-size: 0.8rem;
+      color: var(--text);
+      opacity: 0.7;
+      flex-shrink: 0;
+    }
+
+    /* ---- Round red record button (#39) ---- */
+    .narrate-record-dot {
+      /* Circle shape */
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 1.75rem;
+      height: 1.75rem;
+      border-radius: 50%;
+      border: 2px solid rgba(255,255,255,0.18);
+      background: var(--surface2);
+      cursor: pointer;
+      flex-shrink: 0;
+      padding: 0;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    .narrate-record-dot:hover:not(:disabled) {
+      border-color: rgba(255,255,255,0.38);
+      box-shadow: 0 0 0 2px rgba(224,53,43,0.3);
+    }
+    .narrate-record-dot:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    /* The solid red disc inside the circle */
+    .narrate-record-dot__disc {
+      display: block;
+      width: 0.8rem;
+      height: 0.8rem;
+      border-radius: 50%;
+      background: #e0352b;
+      transition: transform 0.15s;
+    }
+    /* While recording: disc shrinks to a rounded square (REC indicator) and pulses */
+    .narrate-record-dot.recording .narrate-record-dot__disc {
+      border-radius: 3px;
+      animation: narrate-rec-pulse 0.9s ease-in-out infinite alternate;
+    }
+    .narrate-record-dot.recording {
+      border-color: #e0352b;
+      box-shadow: 0 0 0 3px rgba(224,53,43,0.35);
+    }
+    @keyframes narrate-rec-pulse {
+      from { opacity: 1;   transform: scale(1);    background: #e0352b; }
+      to   { opacity: 0.55; transform: scale(0.82); background: #ff5c54; }
+    }
+
+    /* ---- Status span ---- */
+    .narrate-status {
+      font-size: 0.78rem;
+      color: var(--accent);
+      min-width: 8rem;
+      text-align: right;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
   `;
   document.head.appendChild(style);
 }
