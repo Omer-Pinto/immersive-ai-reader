@@ -144,6 +144,10 @@ async function openBook(book: Book): Promise<void> {
   // Issue #23: display the book title in the reader header.
   showBookTitle(book.title);
 
+  // Clear the old book's pages BEFORE the network fetch so the user never
+  // sees the previous book's content during the fetch + arrayBuffer round-trip.
+  readerView.beginLoading();
+
   // Fetch the stored PDF bytes from the backend and render them.
   const res = await fetch(bookFileUrl(book.id));
   const bytes = new Uint8Array(await res.arrayBuffer());

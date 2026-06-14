@@ -63,11 +63,22 @@ export async function listBooks(): Promise<Book[]> {
 /**
  * Upload a PDF (multipart/form-data, field `file`). The backend dedupes by
  * content hash, so re-uploading the same file returns the existing book.
+ *
+ * A 120-second AbortSignal timeout is applied so a hung or CPU-starved backend
+ * can never leave the button permanently disabled. On timeout the fetch rejects
+ * with a TimeoutError (name === "TimeoutError") so callers can surface a
+ * human-readable message.
  */
 export async function uploadBook(file: File): Promise<Book> {
   const form = new FormData();
   form.append("file", file);
-  return handle<Book>(await fetch(`${BASE}/books/upload`, { method: "POST", body: form }));
+  return handle<Book>(
+    await fetch(`${BASE}/books/upload`, {
+      method: "POST",
+      body: form,
+      signal: AbortSignal.timeout(120_000),
+    })
+  );
 }
 
 /** Delete a book by id. Resolves on 204; throws otherwise. */

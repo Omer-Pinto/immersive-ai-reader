@@ -142,7 +142,12 @@ export function initLibrary(opts: LibraryOptions): LibraryController {
         setStatus("");
         await refresh();
       } catch (err) {
-        setStatus(`<p class="library-error" role="alert">Upload failed — ${escapeHtml(String(err))}</p>`);
+        const isTimeout =
+          err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
+        const msg = isTimeout
+          ? "Upload timed out — is the server busy?"
+          : `Upload failed — ${String(err)}`;
+        setStatus(`<p class="library-error" role="alert">${escapeHtml(msg)}</p>`);
       } finally {
         addBtn.disabled = false;
       }
