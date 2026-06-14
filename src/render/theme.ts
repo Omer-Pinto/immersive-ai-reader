@@ -420,7 +420,7 @@ export function initTheme(headerEl: HTMLElement, opts: AppearanceOptions = {}): 
       aria-haspopup="true"
       aria-expanded="false"
       aria-label="Appearance"
-      title="Appearance"
+      data-tip="Appearance"
     >&#9728;</button>
     <div class="appearance-menu" role="dialog" aria-label="Appearance settings" hidden>
       ${pageBgSection}

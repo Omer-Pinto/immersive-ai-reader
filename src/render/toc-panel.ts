@@ -140,7 +140,7 @@ export function initTocPanel(opts: TocPanelOptions): TocController {
     toggleBtn.setAttribute("aria-controls", "toc-panel");
     toggleBtn.setAttribute("aria-expanded", "false");
     toggleBtn.setAttribute("aria-label", "Contents");
-    toggleBtn.setAttribute("title", "Contents");
+    toggleBtn.setAttribute("data-tip", "Contents");
     // ≡ — a clean "list / contents" glyph (U+2261 identical-to / triple bar)
     toggleBtn.textContent = "≡";
 
@@ -169,7 +169,7 @@ export function initTocPanel(opts: TocPanelOptions): TocController {
     const closeBtn = document.createElement("button");
     closeBtn.className = "toc-close-btn";
     closeBtn.setAttribute("aria-label", "Close contents panel");
-    closeBtn.setAttribute("title", "Close");
+    closeBtn.setAttribute("data-tip", "Close");
     closeBtn.textContent = "×"; // ×
     closeBtn.addEventListener("click", () => {
       setPanelOpen(false);
