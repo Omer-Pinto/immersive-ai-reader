@@ -109,6 +109,18 @@
         display: flex;
         flex-direction: column;
       }
+      /* ----------------------------------------------------------------
+         Three-zone header layout
+         LEFT   : nav icons + open-book group (label + title)
+         CENTER : app brand (icon + name) — absolutely centered
+         RIGHT  : appearance + AI icons
+
+         header is position:relative so the centered brand can use
+         position:absolute without escaping the header bounds.
+         The left icons and the right icons live in normal flow (flex);
+         the center brand is lifted out of flow so it is always at
+         the true horizontal midpoint regardless of content widths.
+      ---------------------------------------------------------------- */
       header {
         flex-shrink: 0;
         width: 100%;
@@ -117,77 +129,40 @@
         display: flex;
         align-items: center;
         gap: 0.55rem;
-        /* Let the row wrap so the search bar can never be clipped off-screen
-           in a narrow reader column (TOC + AI panel both open). */
-        flex-wrap: wrap;
         /* Subtle bottom border to separate from reading area */
         border-bottom: 1px solid var(--border);
+        /* Required so the absolutely-positioned brand doesn't escape */
+        position: relative;
       }
-      /* Title group: icon + brand name as a compact lockup on the left,
-         then a thin vertical separator, then the open book's title as
-         the clear focal point.  No "AppName — BookTitle" dash mashup.
-         The icon and app-name together form the brand; the separator
-         frames the book title as the reading context. */
-      #header-title-group {
-        flex: 1 1 0;
+
+      /* ---- LEFT ZONE: open-book group ---- */
+      /* Shown only when a book is open (hidden attribute toggled by main.ts) */
+      #book-label-group {
+        display: flex;
+        align-items: center;
+        gap: 0.38rem;
         min-width: 0;
-        display: flex;
-        flex-direction: row;
-        align-items: center;
-        gap: 0;
+        /* Cap width so a long title never reaches the centered brand */
+        max-width: 26ch;
         overflow: hidden;
+        flex-shrink: 1;
       }
-      /* Brand cluster: icon + app name side by side, no vertical stacking */
-      #header-brand {
-        display: flex;
-        align-items: center;
-        gap: 0.42rem;
-        flex-shrink: 0;
+      #book-label-group[hidden] {
+        display: none !important;
       }
-      #app-logo {
-        flex-shrink: 0;
-        display: block;
-        width: 30px;
-        height: 30px;
-        border-radius: 7px;
-        object-fit: contain;
-        /* Subtle shadow so the icon lifts off any dark surface */
-        box-shadow: 0 1px 4px rgba(0,0,0,0.35);
-        /* Crisp rendering on high-DPI screens */
-        image-rendering: -webkit-optimize-contrast;
-        image-rendering: crisp-edges;
-      }
-      #app-name {
-        font-size: 0.68rem;
-        font-weight: 600;
-        letter-spacing: 0.06em;
-        text-transform: uppercase;
-        color: var(--text-muted);
-        opacity: 0.7;
+      /* "Currently opened book:" label — muted/accent color to distinguish
+         it from the title text */
+      #book-label {
+        font-size: 0.72rem;
+        font-weight: 500;
+        color: var(--accent);
         white-space: nowrap;
-        /* App name does NOT truncate — it is short and anchored */
         flex-shrink: 0;
+        opacity: 0.85;
       }
-      /* Thin vertical rule between brand and book title */
-      #header-title-sep {
-        width: 1px;
-        height: 1.15rem;
-        background: var(--border);
-        opacity: 0.6;
-        flex-shrink: 0;
-        margin: 0 0.65rem;
-      }
-      /* Book title: prominent, fills remaining space, truncates gracefully */
-      #header-title-text {
-        display: flex;
-        flex-direction: column;
-        justify-content: center;
-        overflow: hidden;
-        min-width: 0;
-        flex: 1 1 0;
-      }
+      /* The actual book title — prominent, truncates with ellipsis */
       #book-title {
-        font-size: 0.95rem;
+        font-size: 0.88rem;
         font-weight: 600;
         color: var(--text);
         overflow: hidden;
@@ -196,10 +171,50 @@
         min-width: 0;
         letter-spacing: -0.01em;
       }
-      /* When no book is open, keep the separator hidden so the brand stands alone */
-      #book-title[hidden] ~ #header-title-sep,
-      #header-title-group:not(:has(#book-title:not([hidden]))) #header-title-sep {
-        display: none;
+
+      /* ---- CENTER ZONE: app brand (icon + name) — visually centered ---- */
+      #header-brand {
+        position: absolute;
+        left: 50%;
+        transform: translateX(-50%);
+        display: flex;
+        align-items: center;
+        gap: 0.55rem;
+        /* Prevent the brand from receiving pointer events that overlap
+           left/right zones — the zones themselves remain clickable */
+        pointer-events: none;
+        /* Don't allow the brand to grow and push other items */
+        flex-shrink: 0;
+        white-space: nowrap;
+      }
+      #app-logo {
+        display: block;
+        /* Noticeably larger than before (was 30px) */
+        width: 38px;
+        height: 38px;
+        border-radius: 8px;
+        object-fit: contain;
+        box-shadow: 0 2px 6px rgba(0,0,0,0.4);
+        image-rendering: -webkit-optimize-contrast;
+        image-rendering: crisp-edges;
+        flex-shrink: 0;
+      }
+      #app-name {
+        font-size: 1.0rem;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        color: var(--text);
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+
+      /* ---- RIGHT ZONE: push appearance + AI icons to the far right ---- */
+      /* A spacer that fills available flex space between the left content
+         and the right icons, keeping the right group flush to the edge. */
+      #header-right-spacer {
+        flex: 1 1 0;
+        min-width: 0;
       }
       label[for="open-file"] {
         cursor: pointer;
@@ -350,24 +365,27 @@
       <div id="app-body">
         <div id="reader-column">
           <header>
-            <!-- Contents (≡) toggle is injected first by toc-panel.ts (far left).
-                 Library is an icon button with a tooltip. -->
+            <!-- FAR LEFT: ≡ contents toggle injected by toc-panel.ts, then 📚 library button -->
             <button id="btn-library" aria-label="Back to library" data-tip="Library">&#128218;</button>
-            <!-- Brand lockup: real icon + app name on the left, thin separator,
-                 then the open book's title as the prominent reading context. -->
-            <div id="header-title-group">
-              <!-- Compact brand: icon + app name as a unified mark -->
-              <div id="header-brand">
-                <img id="app-logo" src="/icon.png" alt="Immersive AI Reading Companion" aria-hidden="true" />
-                <span id="app-name">Immersive AI Reader</span>
-              </div>
-              <!-- Vertical rule: hides when no book is open (JS adds/removes hidden) -->
-              <span id="header-title-sep" aria-hidden="true" hidden></span>
-              <!-- Book title: prominent, fills remaining space -->
-              <div id="header-title-text">
-                <span id="book-title" aria-label="Currently open book" hidden></span>
-              </div>
+
+            <!-- LEFT ZONE: open-book group — label + title.
+                 Hidden by default; shown by showBookTitle() in main.ts. -->
+            <div id="book-label-group" hidden aria-label="Currently opened book">
+              <span id="book-label">Currently opened book:</span>
+              <span id="book-title"></span>
             </div>
+
+            <!-- CENTER ZONE (absolutely positioned): app brand — icon + wordmark.
+                 pointer-events:none so it doesn't block left/right clicks. -->
+            <div id="header-brand" role="img" aria-label="Immersive AI Reader">
+              <img id="app-logo" src="/icon.png" alt="" aria-hidden="true" />
+              <span id="app-name">Immersive AI Reader</span>
+            </div>
+
+            <!-- Spacer pushes the right-side controls (injected by theme.ts /
+                 AI toggle) to the far right of the flex row. -->
+            <div id="header-right-spacer" aria-hidden="true"></div>
+
             <!-- Kept for the renderer's programmatic open path; books open from
                  the Library, so this input is hidden. -->
             <input type="file" id="open-file" accept=".pdf" />

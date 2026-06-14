@@ -30,22 +30,23 @@ if (!backBtn) throw new Error("Root element #btn-library not found");
 
 // ------------------------------------------------------------------
 // Issue #23 / #30: Book title display alongside the persistent app name.
+// Three-zone header redesign: the label + title now live together in
+// #book-label-group (LEFT zone). Toggle the whole group, not individual
+// elements. #header-title-sep has been removed from the markup.
 // ------------------------------------------------------------------
 const bookTitleEl = readerColumn.querySelector<HTMLElement>("#book-title");
-const headerTitleSep = readerColumn.querySelector<HTMLElement>("#header-title-sep");
+const bookLabelGroup = readerColumn.querySelector<HTMLElement>("#book-label-group");
 
 function showBookTitle(title: string): void {
   if (!bookTitleEl) return;
   bookTitleEl.textContent = title;
-  bookTitleEl.hidden = false;
-  if (headerTitleSep) headerTitleSep.hidden = false;
+  if (bookLabelGroup) bookLabelGroup.hidden = false;
 }
 
 function hideBookTitle(): void {
   if (!bookTitleEl) return;
   bookTitleEl.textContent = "";
-  bookTitleEl.hidden = true;
-  if (headerTitleSep) headerTitleSep.hidden = true;
+  if (bookLabelGroup) bookLabelGroup.hidden = true;
 }
 
 // ------------------------------------------------------------------
