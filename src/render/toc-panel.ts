@@ -156,6 +156,8 @@ export function initTocPanel(opts: TocPanelOptions): TocController {
     toggleBtn.addEventListener("click", () => {
       const isOpen = !panel.classList.contains("toc-panel--open");
       setPanelOpen(isOpen);
+      // Opening Contents must always reflect the current location immediately.
+      if (isOpen) applyActivePage(lastKnownPage);
     });
   }
 
@@ -193,6 +195,11 @@ export function initTocPanel(opts: TocPanelOptions): TocController {
     path: number[];
   }
   let flatEntries: FlatEntry[] = [];
+
+  // The most recent reader page we've been told about. Tracked even before the
+  // tree finishes building (parseOutline is async) so the FIRST highlight isn't
+  // lost when the resume-position goToPage fires before the tree exists.
+  let lastKnownPage = 1;
 
   // ------------------------------------------------------------------
   // Tree metadata: for each node (identified by its path string) we
@@ -273,6 +280,32 @@ export function initTocPanel(opts: TocPanelOptions): TocController {
   }
 
   // ------------------------------------------------------------------
+  // Highlight + expand the entry whose page range contains `page`.
+  // Shared by onPageChange, the document-open hook, and panel-open so the
+  // current location is always reflected — including the very first time.
+  // ------------------------------------------------------------------
+  function applyActivePage(page: number): void {
+    if (flatEntries.length === 0) return;
+
+    // Find the last entry whose start page <= current page.
+    let activeIdx = -1;
+    for (let i = 0; i < flatEntries.length; i++) {
+      if (flatEntries[i]!.page <= page) activeIdx = i;
+    }
+
+    for (const entry of flatEntries) {
+      entry.btn.classList.remove("toc-entry--active");
+    }
+
+    if (activeIdx >= 0) {
+      const active = flatEntries[activeIdx]!;
+      active.btn.classList.add("toc-entry--active");
+      expandActivePath(active.path);
+      active.btn.scrollIntoView({ block: "nearest" });
+    }
+  }
+
+  // ------------------------------------------------------------------
   // Return the controller
   // ------------------------------------------------------------------
   return {
@@ -303,37 +336,18 @@ export function initTocPanel(opts: TocPanelOptions): TocController {
         flatEntries.sort((a, b) => a.page - b.page);
         // Apply initial collapsed state (all nodes start collapsed)
         applyExpandedState();
+        // Immediately reflect the CURRENT reader page (resume position), so the
+        // panel shows the right location the first time it's opened — not only
+        // after the next navigation. reader.position is the live source of truth
+        // and, by the time the async tree is built, already holds the resume page.
+        lastKnownPage = reader.position.page;
+        applyActivePage(lastKnownPage);
       }
     },
 
     onPageChange(page: number): void {
-      if (flatEntries.length === 0) return;
-
-      // Find the last entry whose start page <= current page.
-      // That is the active section in the TOC.
-      let activeIdx = -1;
-      for (let i = 0; i < flatEntries.length; i++) {
-        if (flatEntries[i]!.page <= page) {
-          activeIdx = i;
-        }
-      }
-
-      // Remove previous active highlight
-      for (const entry of flatEntries) {
-        entry.btn.classList.remove("toc-entry--active");
-      }
-
-      // Apply new highlight, scroll into view, and auto-expand the active path
-      if (activeIdx >= 0) {
-        const active = flatEntries[activeIdx]!;
-        active.btn.classList.add("toc-entry--active");
-
-        // Auto-expand the ancestor path to this entry
-        expandActivePath(active.path);
-
-        // Scroll active entry into view (after expanding, so it's visible)
-        active.btn.scrollIntoView({ block: "nearest" });
-      }
+      lastKnownPage = page;
+      applyActivePage(page);
     },
   };
 }
