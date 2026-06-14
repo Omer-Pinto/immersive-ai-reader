@@ -122,26 +122,59 @@ export function initTocPanel(opts: TocPanelOptions): TocController {
   // Contents toggle button in the reader's header
   // ------------------------------------------------------------------
   const header = readerColumn.querySelector<HTMLElement>("header");
+
+  // Helper: open or close the panel and keep ARIA/class in sync.
+  function setPanelOpen(open: boolean): void {
+    panel.classList.toggle("toc-panel--open", open);
+    panel.setAttribute("aria-hidden", open ? "false" : "true");
+    const toggleBtn = header?.querySelector<HTMLButtonElement>("#btn-toc-toggle");
+    if (toggleBtn) {
+      toggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
+      toggleBtn.classList.toggle("toc-toggle--active", open);
+    }
+  }
+
   if (header) {
     const toggleBtn = document.createElement("button");
     toggleBtn.id = "btn-toc-toggle";
     toggleBtn.setAttribute("aria-controls", "toc-panel");
     toggleBtn.setAttribute("aria-expanded", "false");
-    toggleBtn.textContent = "Contents";
-    // Insert as the second child (after the h1)
-    const h1 = header.querySelector("h1");
-    if (h1 && h1.nextSibling) {
-      header.insertBefore(toggleBtn, h1.nextSibling);
+    toggleBtn.setAttribute("aria-label", "Contents");
+    toggleBtn.setAttribute("data-tip", "Contents");
+    // ≡ — a clean "list / contents" glyph (U+2261 identical-to / triple bar)
+    toggleBtn.textContent = "≡";
+
+    // Contents is the left sidebar's affordance, so its toggle lives at the
+    // VERY far left of the header — before the Library icon and everything
+    // else. (insertBefore firstChild = prepend.)
+    if (header.firstChild) {
+      header.insertBefore(toggleBtn, header.firstChild);
     } else {
       header.appendChild(toggleBtn);
     }
 
     toggleBtn.addEventListener("click", () => {
-      const isOpen = panel.classList.toggle("toc-panel--open");
-      panel.setAttribute("aria-hidden", isOpen ? "false" : "true");
-      toggleBtn.setAttribute("aria-expanded", isOpen ? "true" : "false");
-      toggleBtn.classList.toggle("toc-toggle--active", isOpen);
+      const isOpen = !panel.classList.contains("toc-panel--open");
+      setPanelOpen(isOpen);
+      // Opening Contents must always reflect the current location immediately.
+      if (isOpen) applyActivePage(lastKnownPage);
     });
+  }
+
+  // ------------------------------------------------------------------
+  // Close (×) button inside the panel header
+  // ------------------------------------------------------------------
+  const tocHeader = panel.querySelector<HTMLElement>(".toc-header");
+  if (tocHeader) {
+    const closeBtn = document.createElement("button");
+    closeBtn.className = "toc-close-btn";
+    closeBtn.setAttribute("aria-label", "Close contents panel");
+    closeBtn.setAttribute("data-tip", "Close");
+    closeBtn.textContent = "×"; // ×
+    closeBtn.addEventListener("click", () => {
+      setPanelOpen(false);
+    });
+    tocHeader.appendChild(closeBtn);
   }
 
   // ------------------------------------------------------------------
@@ -162,6 +195,11 @@ export function initTocPanel(opts: TocPanelOptions): TocController {
     path: number[];
   }
   let flatEntries: FlatEntry[] = [];
+
+  // The most recent reader page we've been told about. Tracked even before the
+  // tree finishes building (parseOutline is async) so the FIRST highlight isn't
+  // lost when the resume-position goToPage fires before the tree exists.
+  let lastKnownPage = 1;
 
   // ------------------------------------------------------------------
   // Tree metadata: for each node (identified by its path string) we
@@ -242,6 +280,32 @@ export function initTocPanel(opts: TocPanelOptions): TocController {
   }
 
   // ------------------------------------------------------------------
+  // Highlight + expand the entry whose page range contains `page`.
+  // Shared by onPageChange, the document-open hook, and panel-open so the
+  // current location is always reflected — including the very first time.
+  // ------------------------------------------------------------------
+  function applyActivePage(page: number): void {
+    if (flatEntries.length === 0) return;
+
+    // Find the last entry whose start page <= current page.
+    let activeIdx = -1;
+    for (let i = 0; i < flatEntries.length; i++) {
+      if (flatEntries[i]!.page <= page) activeIdx = i;
+    }
+
+    for (const entry of flatEntries) {
+      entry.btn.classList.remove("toc-entry--active");
+    }
+
+    if (activeIdx >= 0) {
+      const active = flatEntries[activeIdx]!;
+      active.btn.classList.add("toc-entry--active");
+      expandActivePath(active.path);
+      active.btn.scrollIntoView({ block: "nearest" });
+    }
+  }
+
+  // ------------------------------------------------------------------
   // Return the controller
   // ------------------------------------------------------------------
   return {
@@ -272,37 +336,18 @@ export function initTocPanel(opts: TocPanelOptions): TocController {
         flatEntries.sort((a, b) => a.page - b.page);
         // Apply initial collapsed state (all nodes start collapsed)
         applyExpandedState();
+        // Immediately reflect the CURRENT reader page (resume position), so the
+        // panel shows the right location the first time it's opened — not only
+        // after the next navigation. reader.position is the live source of truth
+        // and, by the time the async tree is built, already holds the resume page.
+        lastKnownPage = reader.position.page;
+        applyActivePage(lastKnownPage);
       }
     },
 
     onPageChange(page: number): void {
-      if (flatEntries.length === 0) return;
-
-      // Find the last entry whose start page <= current page.
-      // That is the active section in the TOC.
-      let activeIdx = -1;
-      for (let i = 0; i < flatEntries.length; i++) {
-        if (flatEntries[i]!.page <= page) {
-          activeIdx = i;
-        }
-      }
-
-      // Remove previous active highlight
-      for (const entry of flatEntries) {
-        entry.btn.classList.remove("toc-entry--active");
-      }
-
-      // Apply new highlight, scroll into view, and auto-expand the active path
-      if (activeIdx >= 0) {
-        const active = flatEntries[activeIdx]!;
-        active.btn.classList.add("toc-entry--active");
-
-        // Auto-expand the ancestor path to this entry
-        expandActivePath(active.path);
-
-        // Scroll active entry into view (after expanding, so it's visible)
-        active.btn.scrollIntoView({ block: "nearest" });
-      }
+      lastKnownPage = page;
+      applyActivePage(page);
     },
   };
 }
@@ -430,12 +475,12 @@ function injectStyles(): void {
       transition: width 0.2s ease, border-right-width 0.2s ease;
     }
     #toc-panel.toc-panel--open {
-      width: 260px;
+      width: 320px;
       border-right-width: 1px;
       overflow-y: auto;
     }
     .toc-panel-inner {
-      width: 260px;
+      width: 320px;
       padding: 1rem 0;
       display: flex;
       flex-direction: column;
@@ -444,6 +489,10 @@ function injectStyles(): void {
     .toc-header {
       padding: 0 1rem 0.5rem;
       border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
     }
     .toc-title {
       font-size: 0.78rem;
@@ -451,6 +500,30 @@ function injectStyles(): void {
       color: var(--text-muted);
       text-transform: uppercase;
       letter-spacing: 0.04em;
+      flex: 1;
+    }
+    /* Close (×) button inside the panel header */
+    .toc-close-btn {
+      flex-shrink: 0;
+      padding: 0 0.3rem;
+      background: none;
+      border: none;
+      color: var(--text-muted);
+      font-size: 1.1rem;
+      line-height: 1;
+      cursor: pointer;
+      border-radius: 3px;
+      opacity: 0.6;
+      font-family: inherit;
+    }
+    .toc-close-btn:hover {
+      opacity: 1;
+      color: var(--text);
+      background: var(--surface2);
+    }
+    .toc-close-btn:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 1px;
     }
     .toc-content {
       overflow-y: auto;
@@ -553,19 +626,26 @@ function injectStyles(): void {
     button.toc-entry--active:hover {
       background: var(--border);
     }
-    /* Contents toggle button in the header */
+    /* Contents toggle icon button in the header */
     #btn-toc-toggle {
-      padding: 0.4rem 0.9rem;
+      flex-shrink: 0;
+      padding: 0.35rem 0.55rem;
       background: var(--surface2);
       color: var(--text);
       border: none;
       border-radius: 4px;
       cursor: pointer;
-      font-size: 0.85rem;
-      transition: background 0.15s;
+      /* ≡ needs a slightly larger font so it reads clearly as an icon */
+      font-size: 1.15rem;
+      line-height: 1;
+      transition: background 0.15s, color 0.15s;
     }
     #btn-toc-toggle:hover {
       background: var(--border);
+    }
+    #btn-toc-toggle:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
     }
     #btn-toc-toggle.toc-toggle--active {
       background: var(--border);

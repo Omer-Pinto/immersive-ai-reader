@@ -9,6 +9,7 @@
  * Library.tsx to vanilla TS. (ADR-0010)
  */
 import { listBooks, uploadBook, deleteBook, coverUrl, type Book } from "../core/api.js";
+import { initTheme } from "./theme.js";
 
 export interface LibraryOptions {
   container: HTMLElement;
@@ -45,6 +46,7 @@ export function initLibrary(opts: LibraryOptions): LibraryController {
     <div class="library-root">
       <div class="library-header">
         <h1 class="library-title">📚 Library</h1>
+        <div id="library-appearance" class="library-appearance"></div>
         <input type="file" id="library-file" accept="application/pdf" class="library-file-input" aria-hidden="true" tabindex="-1" />
         <button id="library-add" class="library-add-btn"><span aria-hidden="true">+</span> Add Book</button>
       </div>
@@ -52,6 +54,12 @@ export function initLibrary(opts: LibraryOptions): LibraryController {
       <main id="library-main" class="library-main"></main>
     </div>
   `;
+
+  // Appearance control: the SAME sun-icon menu used in the reader, but
+  // themes-only — there is no PDF page in the Library, so the page-background
+  // swatches are omitted. The chosen theme persists and carries into the book.
+  const appearanceHost = container.querySelector<HTMLElement>("#library-appearance")!;
+  if (appearanceHost) initTheme(appearanceHost, { includePageBg: false, idSuffix: "-lib" });
 
   const fileInput = container.querySelector<HTMLInputElement>("#library-file")!;
   const addBtn = container.querySelector<HTMLButtonElement>("#library-add")!;
@@ -175,6 +183,7 @@ function injectStyles(): void {
     .library-root { max-width: 1100px; margin: 0 auto; padding: 2rem 1.5rem; }
     .library-header { display: flex; align-items: center; gap: 1rem; margin-bottom: 1rem; }
     .library-title { margin: 0; font-size: 1.6rem; color: var(--text-muted); flex: 1; }
+    .library-appearance { display: flex; align-items: center; }
     .library-file-input { display: none; }
     .library-add-btn {
       padding: 0.55rem 1.1rem; background: var(--accent2); color: #fff; border: none;

@@ -722,8 +722,6 @@ def create_app(
     # the audio is identical (including title+pause behavior from Issue #2).
     # ------------------------------------------------------------------
 
-    _RECORD_MAX_PAGES = 50  # safety limit: prevent runaway multi-hour requests
-
     @app.get("/books/{book_id}/narration/record")
     def narration_record(
         book_id: int,
@@ -738,7 +736,7 @@ def create_app(
         Uses the same narration text pipeline and TTS as live streaming
         playback (including heading/pause behavior from Issue #2).
 
-        Limits: end_page >= start_page; range capped at _RECORD_MAX_PAGES.
+        Limits: end_page >= start_page; valid page bounds enforced.
         """
         pdf_path, page_count = _get_book_path_and_count(book_id, db)
         _validate_page(start_page, page_count)
@@ -747,12 +745,6 @@ def create_app(
             raise HTTPException(
                 status_code=422,
                 detail=f"end_page ({end_page}) must be >= start_page ({start_page})",
-            )
-        span = end_page - start_page + 1
-        if span > _RECORD_MAX_PAGES:
-            raise HTTPException(
-                status_code=422,
-                detail=f"Page range too large ({span} pages); max is {_RECORD_MAX_PAGES}",
             )
 
         import soundfile as _sf  # already in requirements; import lazily for test speed

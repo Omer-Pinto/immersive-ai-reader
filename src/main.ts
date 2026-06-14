@@ -30,123 +30,38 @@ if (!backBtn) throw new Error("Root element #btn-library not found");
 
 // ------------------------------------------------------------------
 // Issue #23 / #30: Book title display alongside the persistent app name.
+// Three-zone header redesign: the label + title now live together in
+// #book-label-group (LEFT zone). Toggle the whole group, not individual
+// elements. #header-title-sep has been removed from the markup.
 // ------------------------------------------------------------------
 const bookTitleEl = readerColumn.querySelector<HTMLElement>("#book-title");
-const bookTitleSepEl = readerColumn.querySelector<HTMLElement>("#book-title-sep");
+const bookLabelGroup = readerColumn.querySelector<HTMLElement>("#book-label-group");
 
 function showBookTitle(title: string): void {
   if (!bookTitleEl) return;
   bookTitleEl.textContent = title;
-  bookTitleEl.hidden = false;
-  if (bookTitleSepEl) bookTitleSepEl.hidden = false;
+  if (bookLabelGroup) bookLabelGroup.hidden = false;
 }
 
 function hideBookTitle(): void {
   if (!bookTitleEl) return;
   bookTitleEl.textContent = "";
-  bookTitleEl.hidden = true;
-  if (bookTitleSepEl) bookTitleSepEl.hidden = true;
+  if (bookLabelGroup) bookLabelGroup.hidden = true;
 }
 
 // ------------------------------------------------------------------
-// Issue #28: PDF page background control (independent of UI theme).
-// Persisted in localStorage. Applied as a CSS custom property on <html>
-// so the canvas filter rule in index.html picks it up automatically.
+// Issue #28 / #37: PDF page background and theme are now both controlled
+// via the unified Appearance menu in theme.ts. initTheme() applies both
+// persisted choices on load and injects the combined picker button.
 // ------------------------------------------------------------------
-const PDF_BG_STORAGE_KEY = "reader-pdf-bg";
-
-const PDF_BG_OPTIONS: { id: string; label: string; filter: string }[] = [
-  { id: "white", label: "White", filter: "none" },
-  { id: "dark",  label: "Dark",  filter: "invert(1) hue-rotate(180deg)" },
-  { id: "sepia", label: "Sepia", filter: "sepia(0.5) brightness(0.95)" },
-];
-
-function applyPdfBg(bgId: string): void {
-  const opt = PDF_BG_OPTIONS.find((o) => o.id === bgId) ?? PDF_BG_OPTIONS[0]!;
-  document.documentElement.style.setProperty("--pdf-bg-filter", opt.filter);
-  try { localStorage.setItem(PDF_BG_STORAGE_KEY, bgId); } catch { /* ignore */ }
-  // Update picker active state (find the picker anywhere in the document)
-  for (const btn of document.querySelectorAll<HTMLButtonElement>(".pdf-bg-btn")) {
-    btn.classList.toggle("pdf-bg-btn--active", btn.dataset["bgId"] === bgId);
-    btn.setAttribute("aria-pressed", String(btn.dataset["bgId"] === bgId));
-  }
-}
-
-function initPdfBgControl(headerEl: HTMLElement): void {
-  if (headerEl.querySelector("#pdf-bg-picker")) return; // idempotent
-
-  const savedBg = (() => {
-    try { return localStorage.getItem(PDF_BG_STORAGE_KEY) ?? "white"; } catch { return "white"; }
-  })();
-
-  const wrap = document.createElement("div");
-  wrap.id = "pdf-bg-picker";
-  wrap.setAttribute("aria-label", "PDF page background");
-  wrap.setAttribute("role", "group");
-  wrap.innerHTML = `
-    <span class="pdf-bg-label">Page</span>
-    ${PDF_BG_OPTIONS.map((o) =>
-      `<button class="pdf-bg-btn${o.id === savedBg ? " pdf-bg-btn--active" : ""}" data-bg-id="${o.id}" aria-pressed="${o.id === savedBg}" title="PDF page: ${o.label}">${o.label}</button>`
-    ).join("")}
-  `;
-
-  // Inject the style once
-  if (!document.getElementById("pdf-bg-styles")) {
-    const style = document.createElement("style");
-    style.id = "pdf-bg-styles";
-    style.textContent = `
-      #pdf-bg-picker {
-        display: flex;
-        align-items: center;
-        gap: 0.25rem;
-        flex-shrink: 0;
-      }
-      .pdf-bg-label {
-        font-size: 0.78rem;
-        color: var(--text-muted);
-        padding-right: 0.2rem;
-        white-space: nowrap;
-      }
-      .pdf-bg-btn {
-        padding: 0.3rem 0.55rem;
-        background: var(--surface2);
-        color: var(--text);
-        border: 1px solid transparent;
-        border-radius: 4px;
-        cursor: pointer;
-        font-size: 0.78rem;
-        line-height: 1;
-        transition: background 0.12s, border-color 0.12s;
-      }
-      .pdf-bg-btn:hover {
-        background: var(--border);
-      }
-      .pdf-bg-btn--active {
-        border-color: var(--accent);
-        color: var(--accent);
-        font-weight: 600;
-      }
-    `;
-    document.head.appendChild(style);
-  }
-
-  wrap.addEventListener("click", (e) => {
-    const btn = (e.target as HTMLElement).closest<HTMLButtonElement>(".pdf-bg-btn");
-    if (btn?.dataset["bgId"]) applyPdfBg(btn.dataset["bgId"]);
-  });
-
-  headerEl.appendChild(wrap);
-  applyPdfBg(savedBg); // apply immediately
-}
 
 // ------------------------------------------------------------------
-// Theme system: inject the picker button into the reader header.
+// Theme system: inject the unified Appearance button into the reader header.
 // Applied before the first render so there is no flash of wrong colour.
 // ------------------------------------------------------------------
 const readerHeader = readerColumn.querySelector<HTMLElement>("header");
 if (readerHeader) {
   initTheme(readerHeader);
-  initPdfBgControl(readerHeader);
 }
 
 // ------------------------------------------------------------------

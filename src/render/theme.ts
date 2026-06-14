@@ -1,11 +1,12 @@
 /**
- * theme.ts — Selectable color schemes (Issue #13, refined in #22, #29).
+ * theme.ts — Selectable color schemes (Issue #13, refined in #22, #29, #37).
  *
  * Owns:
  *   - The canonical scheme table (CSS variable values per theme).
  *   - Persistence in localStorage under "reader-theme".
- *   - The theme-picker button + sub-menu (injected into the header).
+ *   - The unified Appearance button + popup (theme list + PDF page-bg swatches).
  *   - applyTheme(): sets data-theme on <html> and updates the CSS variables.
+ *   - applyPdfBg(): sets --pdf-bg-filter on <html> and persists choice.
  *
  * Usage:
  *   import { initTheme } from "./render/theme.js";
@@ -277,7 +278,7 @@ export const THEMES: Record<string, ThemeScheme> = {
 };
 
 // ------------------------------------------------------------------
-// Apply / persist
+// Apply / persist — Theme
 // ------------------------------------------------------------------
 
 const STORAGE_KEY = "reader-theme";
@@ -308,58 +309,160 @@ export function loadPersistedTheme(): string {
 }
 
 // ------------------------------------------------------------------
-// Theme picker UI
+// Apply / persist — PDF page background (moved from main.ts, Issue #37)
+// ------------------------------------------------------------------
+
+export const PDF_BG_STORAGE_KEY = "reader-pdf-bg";
+
+export const PDF_BG_OPTIONS: { id: string; label: string; filter: string; swatch: string }[] = [
+  { id: "white", label: "White",  filter: "none",                              swatch: "#f5f5f5" },
+  { id: "dark",  label: "Dark",   filter: "invert(1) hue-rotate(180deg)",      swatch: "#1a1a1a" },
+  { id: "sepia", label: "Sepia",  filter: "sepia(0.5) brightness(0.95)",       swatch: "#c8a97a" },
+];
+
+export function applyPdfBg(bgId: string): void {
+  const opt = PDF_BG_OPTIONS.find((o) => o.id === bgId) ?? PDF_BG_OPTIONS[0]!;
+  document.documentElement.style.setProperty("--pdf-bg-filter", opt.filter);
+  try { localStorage.setItem(PDF_BG_STORAGE_KEY, bgId); } catch { /* ignore */ }
+  // Update all swatch buttons in any open appearance menu
+  for (const btn of document.querySelectorAll<HTMLButtonElement>(".appearance-bg-swatch")) {
+    const isActive = btn.dataset["bgId"] === bgId;
+    btn.classList.toggle("appearance-bg-swatch--active", isActive);
+    btn.setAttribute("aria-pressed", String(isActive));
+  }
+}
+
+function loadPersistedPdfBg(): string {
+  try {
+    const saved = localStorage.getItem(PDF_BG_STORAGE_KEY);
+    if (saved && PDF_BG_OPTIONS.some((o) => o.id === saved)) return saved;
+  } catch { /* ignore */ }
+  return "white";
+}
+
+// ------------------------------------------------------------------
+// Appearance picker UI  (unified: theme list + pdf-bg swatches)
 // ------------------------------------------------------------------
 
 /**
- * Inject the theme-picker button into `headerEl` and wire up the sub-menu.
- * The button is inserted before the search bar (which uses margin-left:auto).
+ * Inject ONE "Appearance" button (sun icon) into `headerEl`.
+ * The popup contains:
+ *   1. PDF page-background row — three color swatches (White / Dark / Sepia).
+ *   2. Theme list — all THEMES entries, active one checkmarked.
+ * Also applies persisted theme + persisted pdf-bg on first call.
  */
-export function initTheme(headerEl: HTMLElement): void {
-  if (headerEl.querySelector("#btn-theme")) return; // idempotent
+export interface AppearanceOptions {
+  /** Include the PDF page-background swatches (only meaningful in the reader). */
+  includePageBg?: boolean;
+  /** Suffix to keep element ids unique when more than one menu exists. */
+  idSuffix?: string;
+}
 
-  injectThemeStyles();
+export function initTheme(headerEl: HTMLElement, opts: AppearanceOptions = {}): void {
+  const includePageBg = opts.includePageBg ?? true;
+  const suffix = opts.idSuffix ?? "";
+  const btnId = `btn-appearance${suffix}`;
 
-  // Apply the persisted theme immediately (before any paint).
+  if (headerEl.querySelector(`#${btnId}`)) return; // idempotent
+
+  injectAppearanceStyles();
+
+  // Apply persisted choices immediately (before any paint).
   applyTheme(loadPersistedTheme());
+  applyPdfBg(loadPersistedPdfBg());
 
-  // Build the button + dropdown markup.
+  // Build markup.
   const wrapper = document.createElement("div");
-  wrapper.className = "theme-picker-wrap";
+  wrapper.className = "appearance-wrap";
+
+  const bgSwatchesHtml = PDF_BG_OPTIONS.map((o) =>
+    `<button
+      class="appearance-bg-swatch"
+      data-bg-id="${o.id}"
+      aria-pressed="false"
+      aria-label="Page background: ${o.label}"
+      title="Page background: ${o.label}"
+      style="background:${o.swatch};"
+    ></button>`
+  ).join("");
+
+  const themeItemsHtml = Object.entries(THEMES).map(([id, scheme]) => {
+    // Representative swatch color: use --bg var value from the scheme
+    const bgColor = scheme.vars["--bg"] ?? "#888";
+    const accentColor = scheme.vars["--accent"] ?? "#fff";
+    return `<button
+      class="appearance-theme-item"
+      role="option"
+      data-theme-id="${id}"
+      aria-selected="false"
+      title="${scheme.label}"
+    >
+      <span class="appearance-theme-chip" style="background:${bgColor};border-color:${accentColor};"></span>
+      <span class="appearance-theme-label">${scheme.label}</span>
+      <span class="appearance-theme-check" aria-hidden="true">&#10003;</span>
+    </button>`;
+  }).join("");
+
+  // Page-background section is reader-only — in the Library there is no PDF
+  // canvas, so only Themes are relevant (per UX feedback).
+  const pageBgSection = includePageBg
+    ? `<div class="appearance-section-label">Page background</div>
+      <div class="appearance-bg-row" role="group" aria-label="PDF page background">
+        ${bgSwatchesHtml}
+      </div>
+      <div class="appearance-divider"></div>`
+    : "";
+
   wrapper.innerHTML = `
-    <button id="btn-theme" class="theme-btn" aria-haspopup="listbox" aria-expanded="false" title="Choose color scheme">
-      Themes
-    </button>
-    <ul id="theme-menu" class="theme-menu" role="listbox" aria-label="Color schemes" hidden>
-      ${Object.entries(THEMES)
-        .map(
-          ([id, scheme]) =>
-            `<li><button class="theme-menu-item" role="option" data-theme-id="${id}">${scheme.label}</button></li>`
-        )
-        .join("")}
-    </ul>
+    <button
+      id="${btnId}"
+      class="appearance-btn"
+      aria-haspopup="true"
+      aria-expanded="false"
+      aria-label="Appearance"
+      data-tip="Appearance"
+    >&#9728;</button>
+    <div class="appearance-menu" role="dialog" aria-label="Appearance settings" hidden>
+      ${pageBgSection}
+      <div class="appearance-section-label">Theme</div>
+      <div class="appearance-theme-list" role="listbox" aria-label="Color schemes">
+        ${themeItemsHtml}
+      </div>
+    </div>
   `;
 
   headerEl.appendChild(wrapper);
 
-  const btn = wrapper.querySelector<HTMLButtonElement>("#btn-theme")!;
-  const menu = wrapper.querySelector<HTMLElement>("#theme-menu")!;
+  const btn = wrapper.querySelector<HTMLButtonElement>(".appearance-btn")!;
+  const menu = wrapper.querySelector<HTMLElement>(".appearance-menu")!;
 
   function openMenu(): void {
     menu.hidden = false;
     btn.setAttribute("aria-expanded", "true");
-    // Mark the current selection
-    const current = document.documentElement.dataset["theme"] ?? DEFAULT_THEME;
-    for (const item of menu.querySelectorAll<HTMLButtonElement>(".theme-menu-item")) {
-      const selected = item.dataset["themeId"] === current;
-      item.setAttribute("aria-selected", String(selected));
-      item.classList.toggle("theme-menu-item--active", selected);
-    }
+    refreshMenuState();
   }
 
   function closeMenu(): void {
     menu.hidden = true;
     btn.setAttribute("aria-expanded", "false");
+  }
+
+  function refreshMenuState(): void {
+    // Sync theme active state
+    const currentTheme = document.documentElement.dataset["theme"] ?? DEFAULT_THEME;
+    for (const item of menu.querySelectorAll<HTMLButtonElement>(".appearance-theme-item")) {
+      const active = item.dataset["themeId"] === currentTheme;
+      item.setAttribute("aria-selected", String(active));
+      item.classList.toggle("appearance-theme-item--active", active);
+    }
+    // Sync pdf-bg swatch active state
+    let currentBg = "white";
+    try { currentBg = localStorage.getItem(PDF_BG_STORAGE_KEY) ?? "white"; } catch { /* ignore */ }
+    for (const swatch of menu.querySelectorAll<HTMLButtonElement>(".appearance-bg-swatch")) {
+      const active = swatch.dataset["bgId"] === currentBg;
+      swatch.classList.toggle("appearance-bg-swatch--active", active);
+      swatch.setAttribute("aria-pressed", String(active));
+    }
   }
 
   btn.addEventListener("click", (e) => {
@@ -371,92 +474,192 @@ export function initTheme(headerEl: HTMLElement): void {
     }
   });
 
+  // Theme selection
   menu.addEventListener("click", (e) => {
-    const target = (e.target as HTMLElement).closest<HTMLButtonElement>(".theme-menu-item");
-    if (!target) return;
-    const themeId = target.dataset["themeId"];
-    if (themeId) {
-      applyTheme(themeId);
-      closeMenu();
+    const themeTarget = (e.target as HTMLElement).closest<HTMLButtonElement>(".appearance-theme-item");
+    if (themeTarget?.dataset["themeId"]) {
+      applyTheme(themeTarget.dataset["themeId"]);
+      refreshMenuState();
+      // Keep menu open so user can also tweak page-bg
+    }
+
+    // Page-bg swatch selection
+    const bgTarget = (e.target as HTMLElement).closest<HTMLButtonElement>(".appearance-bg-swatch");
+    if (bgTarget?.dataset["bgId"]) {
+      applyPdfBg(bgTarget.dataset["bgId"]);
+      refreshMenuState();
     }
   });
 
   // Close on outside click
-  document.addEventListener("click", () => {
-    if (!menu.hidden) closeMenu();
+  document.addEventListener("click", (e) => {
+    if (!menu.hidden && !wrapper.contains(e.target as Node)) closeMenu();
   });
 
   // Close on Escape
   document.addEventListener("keydown", (e: KeyboardEvent) => {
-    if (e.key === "Escape" && !menu.hidden) closeMenu();
+    if (e.key === "Escape" && !menu.hidden) {
+      closeMenu();
+      btn.focus();
+    }
   });
 }
 
 // ------------------------------------------------------------------
-// Styles for the picker UI itself
+// Styles for the unified Appearance picker
 // ------------------------------------------------------------------
 
-function injectThemeStyles(): void {
-  if (document.getElementById("theme-picker-styles")) return;
+function injectAppearanceStyles(): void {
+  if (document.getElementById("appearance-picker-styles")) return;
 
   const style = document.createElement("style");
-  style.id = "theme-picker-styles";
+  style.id = "appearance-picker-styles";
   style.textContent = `
-    .theme-picker-wrap {
+    /* ── Wrapper ─────────────────────────────────────────────────── */
+    .appearance-wrap {
       position: relative;
       flex-shrink: 0;
     }
-    #btn-theme {
-      padding: 0.4rem 0.9rem;
+
+    /* ── Toggle button ───────────────────────────────────────────── */
+    .appearance-btn {
+      padding: 0 0.55rem;
+      height: 2rem;
+      min-width: 2rem;
       background: var(--surface2);
       color: var(--text);
       border: none;
       border-radius: 4px;
       cursor: pointer;
-      font-size: 0.85rem;
+      font-size: 1.05rem;
+      line-height: 1;
       transition: background 0.15s;
+      display: flex;
+      align-items: center;
+      justify-content: center;
     }
-    #btn-theme:hover {
+    .appearance-btn:hover {
       background: var(--border);
     }
-    #theme-menu {
+
+    /* ── Popup panel ─────────────────────────────────────────────── */
+    .appearance-menu {
       position: absolute;
-      top: calc(100% + 4px);
+      top: calc(100% + 6px);
       right: 0;
       z-index: 9999;
-      list-style: none;
-      margin: 0;
-      padding: 0.3rem 0;
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 6px;
-      box-shadow: 0 8px 24px rgba(0,0,0,0.45);
-      min-width: 190px;
-      max-height: 70vh;
+      border-radius: 8px;
+      box-shadow: 0 10px 28px rgba(0,0,0,0.5);
+      padding: 0.75rem 0.85rem 0.85rem;
+      min-width: 220px;
+      max-height: 80vh;
       overflow-y: auto;
     }
-    .theme-menu-item {
-      display: block;
+
+    /* ── Section label ───────────────────────────────────────────── */
+    .appearance-section-label {
+      font-size: 0.7rem;
+      font-weight: 700;
+      letter-spacing: 0.07em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+      margin-bottom: 0.5rem;
+    }
+
+    /* ── Divider ─────────────────────────────────────────────────── */
+    .appearance-divider {
+      height: 1px;
+      background: var(--border);
+      margin: 0.65rem 0;
+    }
+
+    /* ── PDF page-bg swatches ────────────────────────────────────── */
+    .appearance-bg-row {
+      display: flex;
+      gap: 0.5rem;
+      align-items: center;
+    }
+    .appearance-bg-swatch {
+      width: 2rem;
+      height: 2rem;
+      border-radius: 5px;
+      border: 2px solid transparent;
+      cursor: pointer;
+      padding: 0;
+      transition: border-color 0.15s, transform 0.1s;
+      outline: none;
+      box-shadow: 0 1px 4px rgba(0,0,0,0.35);
+    }
+    .appearance-bg-swatch:hover {
+      transform: scale(1.1);
+      border-color: var(--text-muted);
+    }
+    .appearance-bg-swatch--active {
+      border-color: var(--accent) !important;
+      box-shadow: 0 0 0 2px var(--accent);
+    }
+    .appearance-bg-swatch:focus-visible {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent);
+    }
+
+    /* ── Theme list ──────────────────────────────────────────────── */
+    .appearance-theme-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.15rem;
+    }
+    .appearance-theme-item {
+      display: flex;
+      align-items: center;
+      gap: 0.55rem;
       width: 100%;
-      padding: 0.45rem 1rem;
+      padding: 0.35rem 0.4rem;
       background: none;
       border: none;
+      border-radius: 5px;
       color: var(--text);
-      font-size: 0.875rem;
+      font-size: 0.85rem;
       text-align: left;
       cursor: pointer;
       font-family: inherit;
       transition: background 0.1s;
     }
-    .theme-menu-item:hover {
+    .appearance-theme-item:hover {
       background: var(--surface2);
     }
-    .theme-menu-item--active {
+    .appearance-theme-chip {
+      width: 1.1rem;
+      height: 1.1rem;
+      border-radius: 3px;
+      border: 1.5px solid;
+      flex-shrink: 0;
+    }
+    .appearance-theme-label {
+      flex: 1;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .appearance-theme-check {
+      font-size: 0.8rem;
+      color: var(--accent);
+      opacity: 0;
+      flex-shrink: 0;
+      transition: opacity 0.1s;
+    }
+    .appearance-theme-item--active .appearance-theme-label {
       color: var(--accent);
       font-weight: 600;
     }
-    .theme-menu-item--active::before {
-      content: "✓ ";
+    .appearance-theme-item--active .appearance-theme-check {
+      opacity: 1;
+    }
+    .appearance-theme-item:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 1px;
     }
   `;
   document.head.appendChild(style);
