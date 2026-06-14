@@ -344,10 +344,3 @@ The **Library** screen (the first thing the user sees) doesn't show the app bran
 `[x]` done — merged to `master` (live on 6060).
 
 When opening a different book, the reader briefly showed the PREVIOUS book's pages while the new PDF loaded. Cause: `openBook()` revealed the reader and fetched the whole PDF before clearing. Fix: a `beginLoading()` step in `renderer.ts` clears the page area and shows a brief "Loading…" the instant a book is picked, BEFORE the fetch — so the old book never shows. (The short "Loading…" the user now sees is correct/expected, not stale content.) Files: `src/main.ts`, `src/render/renderer.ts`.
-
-## 49. Add Book does not work for the user
-`[ ]` bug — UNRESOLVED
-
-The user repeatedly cannot add a book — clicking **Add Book** does nothing / never adds the book, on both 6060 and 6160. NOT yet reproduced by us: the backend `POST /books/upload` works and is fast (HTTP 201 in ~0.3s even for a 65 MB / 878-page PDF), and the full frontend flow succeeded in an isolated automation browser (uploaded a fixture, it appeared). So the failure is environment/state-specific and still undiagnosed.
-- Suspected: the Add Book button gets left **`disabled`** after a hung/CPU-starved upload (the `finally` re-enable never runs), so later clicks do nothing. An upload-timeout fix was attempted but **reverted at the user's request** (it didn't fix their case), so this root cause is currently UNGUARDED again.
-- **Next: diagnose against what the user actually sees** — when they click Add Book, does the OS file picker open at all? (No → dead/stuck button or JS error → needs a robust re-enable + a hard-reload path; Yes but nothing added → inspect the upload request/response in their session.) Files: `src/render/library.ts`, `src/core/api.ts`.
