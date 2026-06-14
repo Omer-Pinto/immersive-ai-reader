@@ -334,3 +334,8 @@ Real app icon (`public/icon.png`, swapped to icon2) + wordmark **"IMMERSIVE AI R
 `[x]` done — verified on 6160.
 
 The left Contents slide-in panel was narrower (260px) than the right AI Companion panel (320px). Both are now **320px** (symmetric). Files: `src/render/toc-panel.ts`.
+
+## 47. Show the app name + icon on the Library page too
+`[ ]` UX
+
+The **Library** screen (the first thing the user sees) doesn't show the app branding — only a "📚 Library" heading. Add the app **icon** (`public/icon.png`) and the app **name** ("Immersive AI Reader") to the Library page so the branding is consistent with the reader header (#45). It's weird that the brand only appears once a book is open. Files: `src/render/library.ts` (and reuse the icon asset).
