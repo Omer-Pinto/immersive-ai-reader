@@ -32,17 +32,20 @@ if (!backBtn) throw new Error("Root element #btn-library not found");
 // Issue #23 / #30: Book title display alongside the persistent app name.
 // ------------------------------------------------------------------
 const bookTitleEl = readerColumn.querySelector<HTMLElement>("#book-title");
+const headerTitleSep = readerColumn.querySelector<HTMLElement>("#header-title-sep");
 
 function showBookTitle(title: string): void {
   if (!bookTitleEl) return;
   bookTitleEl.textContent = title;
   bookTitleEl.hidden = false;
+  if (headerTitleSep) headerTitleSep.hidden = false;
 }
 
 function hideBookTitle(): void {
   if (!bookTitleEl) return;
   bookTitleEl.textContent = "";
   bookTitleEl.hidden = true;
+  if (headerTitleSep) headerTitleSep.hidden = true;
 }
 
 // ------------------------------------------------------------------
