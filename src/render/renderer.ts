@@ -228,6 +228,15 @@ export interface InitReaderResult {
   /** Remove the narration (green) page highlight. */
   clearNarrating(): void;
   /**
+   * Immediately clear the reader to a blank/loading state BEFORE fetching a
+   * new book's bytes. Call this right after switching to the reader view and
+   * BEFORE the network fetch so the old book's pages never stay on screen
+   * during the load. Sets the empty-state element to a "Loading…" message and
+   * wipes all slots, so the user sees a clean slate instead of the previous
+   * book's pages during the fetch + arrayBuffer round-trip.
+   */
+  beginLoading(): void;
+  /**
    * Open a Document programmatically from raw bytes (used when a book is
    * opened from the Library — the bytes come from the backend). Same effect as
    * the file-input flow: builds the scroll layout, reveals the reader, and
@@ -678,12 +687,33 @@ export async function initReader(
   // ------------------------------------------------------------------
 
   /**
+   * Immediately clear the reader to a blank "Loading…" state. Call this right
+   * after revealing the reader view and BEFORE fetching the new book's bytes.
+   * This prevents the old book's rendered pages from being visible during the
+   * network fetch + arrayBuffer round-trip (the flash bug).
+   */
+  function beginLoading(): void {
+    observer.disconnect();
+    safePageScroll.innerHTML = "";
+    slots.length = 0;
+    safePageScroll.classList.remove("active");
+    // Show the empty-state element with a transient "Loading…" message so the
+    // reader sees a clean placeholder rather than the old book's pages.
+    safeEmptyState.textContent = "Loading…";
+    safeEmptyState.style.display = "";
+    // Clear stale overlay state referencing the old document's slots.
+    markedRange = null;
+    window.getSelection()?.removeAllRanges();
+  }
+
+  /**
    * Open a Document from raw bytes and build the reader UI. Shared by the
    * file-input flow and the Library (which fetches bytes from the backend).
    */
   async function openBytes(bytes: Uint8Array): Promise<{ numPages: number }> {
-    // Clear the previous book's rendered pages immediately so they never
-    // linger on-screen while the new PDF is being fetched/parsed (flash fix).
+    // beginLoading() may have already cleared the view; repeat the clear here
+    // for the file-input flow (which does not call beginLoading) and as a
+    // safety net in case openBytes is called without beginLoading.
     observer.disconnect();
     safePageScroll.innerHTML = "";
     slots.length = 0;
@@ -708,7 +738,11 @@ export async function initReader(
     // Build the scroll layout (creates placeholders for all pages)
     await buildScrollLayout(result.numPages);
 
-    // Bug 2 fix: hide empty state, show scroll column
+    // Bug 2 fix: hide empty state, show scroll column.
+    // Restore the original no-document message (beginLoading may have set it
+    // to "Loading…" as a transient placeholder) so it reads correctly if the
+    // reader is ever shown without a document again.
+    safeEmptyState.innerHTML = "<p>Open a PDF document to start reading.</p>";
     safeEmptyState.style.display = "none";
     safePageScroll.classList.add("active");
 
@@ -919,6 +953,7 @@ export async function initReader(
     clearPageMarks,
     markNarrating,
     clearNarrating,
+    beginLoading,
     openBytes,
     setOutline(outline: OutlineNode[]): void {
       const total = reader.pdfDocument?.numPages ?? 0;
