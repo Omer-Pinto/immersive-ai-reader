@@ -827,6 +827,13 @@ function injectStyles(): void {
       white-space: nowrap;
     }
     .narrate-btn:hover:not(:disabled) { background: var(--border); }
+    /* Play button: nudged right from the nav cluster with a margin + subtle
+       left border acting as a visual section divider. */
+    #narrate-play {
+      margin-left: 0.75rem;
+      padding-left: 0.75rem;
+      border-left: 1px solid var(--border);
+    }
     .narrate-btn--primary {
       background: var(--accent2);
       color: var(--accent2-text, #ffffff);
