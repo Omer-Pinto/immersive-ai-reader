@@ -107,7 +107,7 @@ export function initSummaryPanel(opts: AiPanelOptions): void {
     const toggleBtn = document.createElement("button");
     toggleBtn.id = "btn-ai-toggle";
     toggleBtn.setAttribute("aria-label", "AI Companion");
-    toggleBtn.setAttribute("title", "AI Companion");
+    toggleBtn.setAttribute("data-tip", "AI Companion");
     toggleBtn.setAttribute("aria-controls", "ai-panel");
     toggleBtn.setAttribute("aria-expanded", "false");
     toggleBtn.textContent = "✨";
@@ -392,7 +392,7 @@ function buildPanelHTML(): string {
       <!-- Panel header with title and close button -->
       <div class="ai-panel-header">
         <span class="ai-panel-title">✨ AI Companion</span>
-        <button id="ai-panel-close" class="ai-panel-close-btn" aria-label="Close AI Companion" title="Close">&#x2715;</button>
+        <button id="ai-panel-close" class="ai-panel-close-btn" aria-label="Close AI Companion" data-tip="Close">&#x2715;</button>
       </div>
 
       <!-- API key status — always visible so the user knows if it's missing -->

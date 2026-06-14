@@ -112,14 +112,16 @@
       header {
         flex-shrink: 0;
         width: 100%;
-        padding: 0.6rem 1.5rem;
+        padding: 0.45rem 1.5rem;
         background: var(--surface);
         display: flex;
         align-items: center;
-        gap: 0.6rem;
+        gap: 0.55rem;
         /* Let the row wrap so the search bar can never be clipped off-screen
            in a narrow reader column (TOC + AI panel both open). */
         flex-wrap: wrap;
+        /* Subtle bottom border to separate from reading area */
+        border-bottom: 1px solid var(--border);
       }
       /* Title group: a two-line lockup — small muted app/brand name above,
          the open book's title prominent below. No "AppName — BookTitle"
@@ -130,29 +132,30 @@
         display: flex;
         flex-direction: column;
         justify-content: center;
-        gap: 0.05rem;
+        gap: 0.08rem;
         overflow: hidden;
-        line-height: 1.15;
+        line-height: 1.2;
       }
       #app-name {
-        font-size: 0.66rem;
-        font-weight: 600;
-        letter-spacing: 0.05em;
+        font-size: 0.63rem;
+        font-weight: 500;
+        letter-spacing: 0.07em;
         text-transform: uppercase;
         color: var(--text-muted);
-        opacity: 0.75;
+        opacity: 0.6;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
       }
       #book-title {
-        font-size: 0.98rem;
+        font-size: 0.95rem;
         font-weight: 600;
         color: var(--text);
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
         min-width: 0;
+        letter-spacing: -0.01em;
       }
       label[for="open-file"] {
         cursor: pointer;
@@ -240,6 +243,46 @@
       #page-scroll.active {
         display: flex;
       }
+      /* ----------------------------------------------------------------
+         Styled tooltips via data-tip attribute.
+         Replaces native title="" on all icon buttons for a consistent,
+         fast-appearing tooltip bubble that matches the app surface.
+         Tooltip appears below the element by default; overrides with
+         data-tip-up can flip it above (handled via .tip-up class).
+         pointer-events:none keeps them non-interactive.
+      ---------------------------------------------------------------- */
+      [data-tip] {
+        position: relative;
+      }
+      [data-tip]::after {
+        content: attr(data-tip);
+        position: absolute;
+        bottom: calc(100% + 7px);
+        left: 50%;
+        transform: translateX(-50%);
+        white-space: nowrap;
+        background: var(--surface2);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 5px;
+        padding: 0.25rem 0.55rem;
+        font-size: 0.74rem;
+        font-weight: 400;
+        line-height: 1.3;
+        box-shadow: 0 4px 12px rgba(0,0,0,0.35);
+        pointer-events: none;
+        opacity: 0;
+        visibility: hidden;
+        transition: opacity 0.12s ease, visibility 0.12s ease;
+        z-index: 99999;
+        font-family: system-ui, sans-serif;
+      }
+      [data-tip]:hover::after,
+      [data-tip]:focus-visible::after {
+        opacity: 1;
+        visibility: visible;
+      }
+
       /* Each page slot: placeholder box until the canvas is rendered */
       .page-slot {
         position: relative;
@@ -265,7 +308,7 @@
           <header>
             <!-- Contents (≡) toggle is injected first by toc-panel.ts (far left).
                  Library is an icon button with a tooltip. -->
-            <button id="btn-library" aria-label="Back to library" title="Library">&#128218;</button>
+            <button id="btn-library" aria-label="Back to library" data-tip="Library">&#128218;</button>
             <!-- Two-line lockup: small brand above, book title prominent below. -->
             <div id="header-title-group">
               <span id="app-name">Immersive AI Reading Companion</span>

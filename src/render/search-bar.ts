@@ -118,9 +118,9 @@ export function initSearchBar(opts: SearchBarOptions): SearchBarController {
       autocomplete="off"
     />
     <span id="search-count" aria-live="polite"></span>
-    <button id="search-prev" aria-label="Previous match" title="Previous match" disabled>&#8593;</button>
-    <button id="search-next" aria-label="Next match" title="Next match" disabled>&#8595;</button>
-    <button id="search-close" aria-label="Close find" title="Close (Esc)">&#x2715;</button>
+    <button id="search-prev" aria-label="Previous match" data-tip="Previous match" disabled>&#8593;</button>
+    <button id="search-next" aria-label="Next match" data-tip="Next match" disabled>&#8595;</button>
+    <button id="search-close" aria-label="Close find" data-tip="Close (Esc)">&#x2715;</button>
   `;
 
   // The find bar is its OWN row, inserted just above the reading area and

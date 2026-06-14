@@ -241,7 +241,7 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     }
     recordBtn.disabled = true;
     recordBtn.classList.add("recording");
-    recordBtn.title = "Recording…";
+    recordBtn.dataset["tip"] = "Recording…";
     statusEl.textContent = `Recording pages ${from}–${to}…`;
     try {
       // Backend uses 0-based pages; UI shows 1-based
@@ -260,7 +260,7 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     } finally {
       recordBtn.disabled = bookId === null;
       recordBtn.classList.remove("recording");
-      recordBtn.title = "Record";
+      recordBtn.dataset["tip"] = "Start recording";
     }
   });
 
@@ -590,6 +590,56 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
   updateControls();
 
   // ------------------------------------------------------------------
+  // Popover wiring — Listen + Record
+  // ------------------------------------------------------------------
+
+  const listenTrigger = bar.querySelector<HTMLButtonElement>("#narrate-listen-trigger")!;
+  const listenPopover = bar.querySelector<HTMLElement>("#narrate-listen-popover")!;
+  const recordTrigger = bar.querySelector<HTMLButtonElement>("#narrate-record-trigger")!;
+  const recordPopover = bar.querySelector<HTMLElement>("#narrate-record-popover")!;
+
+  function openPopover(trigger: HTMLButtonElement, popover: HTMLElement): void {
+    popover.hidden = false;
+    trigger.setAttribute("aria-expanded", "true");
+  }
+
+  function closePopover(trigger: HTMLButtonElement, popover: HTMLElement): void {
+    popover.hidden = true;
+    trigger.setAttribute("aria-expanded", "false");
+  }
+
+  function closeAllPopovers(): void {
+    closePopover(listenTrigger, listenPopover);
+    closePopover(recordTrigger, recordPopover);
+  }
+
+  listenTrigger.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const willOpen = listenPopover.hidden;
+    closeAllPopovers();
+    if (willOpen) openPopover(listenTrigger, listenPopover);
+  });
+
+  recordTrigger.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const willOpen = recordPopover.hidden;
+    closeAllPopovers();
+    if (willOpen) openPopover(recordTrigger, recordPopover);
+  });
+
+  // Close on outside click
+  document.addEventListener("click", (e) => {
+    const target = e.target as Node;
+    const inBar = bar.contains(target);
+    if (!inBar) closeAllPopovers();
+  });
+
+  // Close on Escape
+  document.addEventListener("keydown", (e: KeyboardEvent) => {
+    if (e.key === "Escape") closeAllPopovers();
+  });
+
+  // ------------------------------------------------------------------
   // Controller
   // ------------------------------------------------------------------
 
@@ -637,51 +687,99 @@ function buildBarHTML(): string {
     (s) => `<option value="${s}"${s === 1 ? " selected" : ""}>${s}×</option>`
   ).join("");
   return `
-    <div class="narrate-row narrate-row--control">
-      <!-- Page-navigation buttons (chapter/prev/next/go-to) are moved in here
-           from the old <nav> row at runtime; this slot is where they land. -->
+    <div class="narrate-row narrate-row--single">
+      <!-- LEFT: page-navigation buttons moved in from the old <nav> at runtime -->
       <span class="narrate-nav-slot"></span>
-      <span class="narrate-options">
-        <label class="narrate-field" title="Playback speed">Speed
-          <select id="narrate-rate" class="narrate-select" aria-label="Playback speed">${speedOptions}</select>
-        </label>
-        <label class="narrate-field" title="Scroll the page to follow narration"><input id="narrate-follow" type="checkbox" checked /> Follow</label>
-        <span class="narrate-divider" aria-hidden="true"></span>
-        <span class="narrate-record-group">
-          <select id="narrate-record-scope" class="narrate-select narrate-record-scope" aria-label="Record scope" title="Recording scope" disabled>
-            <option value="range">Range</option>
-            <option value="rest-of-chapter">Rest of chapter</option>
-            <option value="entire-chapter">Entire chapter</option>
-          </select>
-          <input id="narrate-record-from" class="narrate-page-input" type="number" min="1" value="1" aria-label="Record from page" title="Record from page" />
-          <span class="narrate-record-sep">–</span>
-          <input id="narrate-record-to" class="narrate-page-input" type="number" min="1" value="1" aria-label="Record to page" title="Record to page" />
-          <button id="narrate-record-btn" class="narrate-record-dot" aria-label="Record narration to file" title="Record" disabled>
-            <span class="narrate-record-dot__disc" aria-hidden="true"></span>
-          </button>
+
+      <!-- RIGHT cluster -->
+      <span class="narrate-right-cluster">
+
+        <!-- Play/Pause — always visible, one-click -->
+        <button id="narrate-play" class="narrate-btn narrate-btn--primary" aria-label="Play narration" data-tip="Play / Pause">▶ Play</button>
+
+        <!-- Status — inline, truncating -->
+        <span id="narrate-status" class="narrate-status" aria-live="polite"></span>
+
+        <!-- Listen popover trigger -->
+        <span class="narrate-popover-wrap" id="narrate-listen-wrap">
+          <button
+            class="narrate-btn narrate-icon-btn"
+            id="narrate-listen-trigger"
+            aria-haspopup="true"
+            aria-expanded="false"
+            aria-label="Listen controls"
+            data-tip="Listen controls"
+          >&#127911;</button>
+          <div class="narrate-popover" id="narrate-listen-popover" hidden>
+            <!-- Transport row -->
+            <div class="narrate-pop-row">
+              <button id="narrate-prev" class="narrate-btn narrate-icon-btn" aria-label="Narrate previous page" data-tip="Previous page">⏮</button>
+              <button id="narrate-stop" class="narrate-btn narrate-icon-btn" aria-label="Stop narration" data-tip="Stop">⏹</button>
+              <button id="narrate-next" class="narrate-btn narrate-icon-btn" aria-label="Narrate next page" data-tip="Next page">⏭</button>
+            </div>
+            <!-- Seek row -->
+            <div class="narrate-pop-row narrate-pop-seek-row">
+              <span id="narrate-elapsed" class="narrate-time">0:00</span>
+              <input id="narrate-seek" class="narrate-seek" type="range" min="0" max="100" step="0.5" value="0" aria-label="Seek narration" />
+              <span id="narrate-duration" class="narrate-time">0:00</span>
+            </div>
+            <!-- Relative seek presets -->
+            <div class="narrate-pop-row narrate-seek-btns">
+              <button class="narrate-btn narrate-seek-rel" data-delta="-20" aria-label="Seek back 20 seconds" data-tip="Back 20s">−20s</button>
+              <button class="narrate-btn narrate-seek-rel" data-delta="-10" aria-label="Seek back 10 seconds" data-tip="Back 10s">−10s</button>
+              <button class="narrate-btn narrate-seek-rel" data-delta="-5" aria-label="Seek back 5 seconds" data-tip="Back 5s">−5s</button>
+              <button class="narrate-btn narrate-seek-rel" data-delta="5" aria-label="Seek forward 5 seconds" data-tip="Forward 5s">+5s</button>
+              <button class="narrate-btn narrate-seek-rel" data-delta="10" aria-label="Seek forward 10 seconds" data-tip="Forward 10s">+10s</button>
+              <button class="narrate-btn narrate-seek-rel" data-delta="20" aria-label="Seek forward 20 seconds" data-tip="Forward 20s">+20s</button>
+            </div>
+            <!-- Speed + Follow row -->
+            <div class="narrate-pop-row narrate-pop-settings-row">
+              <label class="narrate-field">
+                Speed
+                <select id="narrate-rate" class="narrate-select" aria-label="Playback speed">${speedOptions}</select>
+              </label>
+              <label class="narrate-field narrate-follow-label">
+                <input id="narrate-follow" type="checkbox" checked />
+                Follow
+              </label>
+            </div>
+          </div>
         </span>
-      </span>
+
+        <!-- Record popover trigger -->
+        <span class="narrate-popover-wrap" id="narrate-record-wrap">
+          <button
+            class="narrate-record-dot"
+            id="narrate-record-trigger"
+            aria-haspopup="true"
+            aria-expanded="false"
+            aria-label="Record narration"
+            data-tip="Record narration to file"
+          ><span class="narrate-record-dot__disc" aria-hidden="true"></span></button>
+          <div class="narrate-popover narrate-popover--right" id="narrate-record-popover" hidden>
+            <div class="narrate-pop-row narrate-pop-record-row">
+              <select id="narrate-record-scope" class="narrate-select narrate-record-scope" aria-label="Record scope" disabled>
+                <option value="range">Range</option>
+                <option value="rest-of-chapter">Rest of chapter</option>
+                <option value="entire-chapter">Entire chapter</option>
+              </select>
+            </div>
+            <div class="narrate-pop-row">
+              <input id="narrate-record-from" class="narrate-page-input" type="number" min="1" value="1" aria-label="Record from page" />
+              <span class="narrate-record-sep">–</span>
+              <input id="narrate-record-to" class="narrate-page-input" type="number" min="1" value="1" aria-label="Record to page" />
+            </div>
+            <div class="narrate-pop-row">
+              <button id="narrate-record-btn" class="narrate-record-dot narrate-record-submit" aria-label="Start recording" data-tip="Start recording" disabled>
+                <span class="narrate-record-dot__disc" aria-hidden="true"></span>
+              </button>
+            </div>
+          </div>
+        </span>
+
+      </span><!-- /narrate-right-cluster -->
     </div>
-    <div class="narrate-row narrate-row--audio">
-      <span class="narrate-title">🔊 Listen</span>
-      <button id="narrate-prev" class="narrate-btn" aria-label="Narrate previous page" title="Previous page">⏮</button>
-      <button id="narrate-play" class="narrate-btn narrate-btn--primary" aria-label="Play narration" title="Play / pause">▶ Play</button>
-      <button id="narrate-next" class="narrate-btn" aria-label="Narrate next page" title="Next page">⏭</button>
-      <button id="narrate-stop" class="narrate-btn" aria-label="Stop narration" title="Stop">⏹ Stop</button>
-      <span id="narrate-elapsed" class="narrate-time">0:00</span>
-      <input id="narrate-seek" class="narrate-seek" type="range" min="0" max="100" step="0.5" value="0" aria-label="Seek narration" title="Seek" />
-      <span id="narrate-duration" class="narrate-time">0:00</span>
-      <span class="narrate-seek-btns">
-        <button class="narrate-btn narrate-seek-rel" data-delta="-20" aria-label="Seek back 20 seconds" title="Back 20s">−20s</button>
-        <button class="narrate-btn narrate-seek-rel" data-delta="-10" aria-label="Seek back 10 seconds" title="Back 10s">−10s</button>
-        <button class="narrate-btn narrate-seek-rel" data-delta="-5" aria-label="Seek back 5 seconds" title="Back 5s">−5s</button>
-        <button class="narrate-btn narrate-seek-rel" data-delta="5" aria-label="Seek forward 5 seconds" title="Forward 5s">+5s</button>
-        <button class="narrate-btn narrate-seek-rel" data-delta="10" aria-label="Seek forward 10 seconds" title="Forward 10s">+10s</button>
-        <button class="narrate-btn narrate-seek-rel" data-delta="20" aria-label="Seek forward 20 seconds" title="Forward 20s">+20s</button>
-      </span>
-      <span id="narrate-status" class="narrate-status" aria-live="polite"></span>
-      <audio id="narrate-audio" aria-hidden="true"></audio>
-    </div>
+    <audio id="narrate-audio" aria-hidden="true"></audio>
   `;
 }
 
@@ -694,50 +792,35 @@ function injectStyles(): void {
   const style = document.createElement("style");
   style.id = "narration-bar-styles";
   style.textContent = `
-    /* ---- Bar shell ---- */
+    /* ---- Bar shell: single row ---- */
     #narration-bar {
       flex-shrink: 0;
       width: 100%;
-      padding: 0.3rem 1.5rem;
+      padding: 0 1.5rem;
       background: var(--surface);
       border-top: 1px solid var(--border);
       display: flex;
       flex-direction: column;
-      gap: 0.25rem;
     }
 
-    /* ---- Shared row style ---- */
-    .narrate-row {
+    /* ---- Single row layout ---- */
+    .narrate-row--single {
       display: flex;
       align-items: center;
-      gap: 0.5rem;
-      flex-wrap: wrap;
-      min-height: 2rem;
+      gap: 0.45rem;
+      min-height: 2.5rem;
     }
 
-    /* Audio row: seek slider eats remaining space */
-    .narrate-row--audio .narrate-seek {
-      flex: 1 1 6rem;
-      min-width: 5rem;
-      accent-color: var(--accent2-hover);
-    }
-
-    /* Audio row: status pushed to far right */
-    .narrate-row--audio .narrate-status {
-      margin-left: auto;
-    }
-
-    /* ---- Control row: page-nav (left) + options (right) ---- */
+    /* ---- Left nav slot ---- */
     .narrate-nav-slot {
       display: flex;
       align-items: center;
       gap: 0.4rem;
       flex-wrap: wrap;
+      flex-shrink: 0;
     }
-    /* The page-nav buttons moved in from the old <nav> row lose their
-       'nav button' styling; restyle them to match the narration buttons. */
     .narrate-nav-slot button {
-      padding: 0.3rem 0.6rem;
+      padding: 0.28rem 0.6rem;
       background: var(--surface2);
       color: var(--text);
       border: none;
@@ -753,23 +836,14 @@ function injectStyles(): void {
       color: var(--text);
       opacity: 0.85;
       white-space: nowrap;
-      margin-left: 0.2rem;
-    }
-    /* Options cluster (speed / follow / record) pushed to the right edge. */
-    .narrate-options {
-      display: flex;
-      align-items: center;
-      gap: 0.5rem;
-      flex-wrap: wrap;
-      margin-left: auto;
     }
 
-    /* ---- Title ---- */
-    .narrate-title {
-      font-size: 0.82rem;
-      font-weight: 600;
-      color: var(--accent2-hover);
-      white-space: nowrap;
+    /* ---- Right cluster: pushed to far right ---- */
+    .narrate-right-cluster {
+      display: flex;
+      align-items: center;
+      gap: 0.35rem;
+      margin-left: auto;
       flex-shrink: 0;
     }
 
@@ -783,11 +857,14 @@ function injectStyles(): void {
       cursor: pointer;
       font-size: 0.82rem;
       flex-shrink: 0;
+      line-height: 1;
     }
     .narrate-btn:hover:not(:disabled) { background: var(--border); }
     .narrate-btn--primary {
       background: var(--accent2);
       color: var(--accent2-text, #111111);
+      font-weight: 600;
+      letter-spacing: 0.01em;
     }
     .narrate-btn--primary:hover:not(:disabled) {
       background: var(--accent2-hover);
@@ -795,26 +872,101 @@ function injectStyles(): void {
     }
     .narrate-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 
+    /* Square icon button (no text label) */
+    .narrate-icon-btn {
+      width: 2rem;
+      height: 2rem;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1rem;
+    }
+
+    /* ---- Status span: inline, truncating ---- */
+    .narrate-status {
+      font-size: 0.78rem;
+      color: var(--accent);
+      max-width: 14rem;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      flex-shrink: 1;
+    }
+
+    /* ---- Popover wrapper (relative position anchor) ---- */
+    .narrate-popover-wrap {
+      position: relative;
+      flex-shrink: 0;
+    }
+
+    /* ---- Popover panel — matches Appearance/Search visual language ---- */
+    .narrate-popover {
+      position: absolute;
+      bottom: calc(100% + 8px);
+      right: 0;
+      z-index: 9999;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      box-shadow: 0 10px 28px rgba(0,0,0,0.45);
+      padding: 0.65rem 0.85rem;
+      min-width: 220px;
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+    }
+
+    /* ---- Row inside a popover ---- */
+    .narrate-pop-row {
+      display: flex;
+      align-items: center;
+      gap: 0.35rem;
+      flex-wrap: nowrap;
+    }
+
+    /* Seek slider row: slider eats remaining width */
+    .narrate-pop-seek-row {
+      gap: 0.4rem;
+    }
+    .narrate-pop-seek-row .narrate-seek {
+      flex: 1 1 5rem;
+      min-width: 4rem;
+      accent-color: var(--accent2-hover);
+    }
+
+    /* Seek preset buttons row */
+    .narrate-seek-btns {
+      justify-content: center;
+      gap: 0.15rem;
+    }
+    .narrate-seek-btns .narrate-btn {
+      padding: 0.22rem 0.3rem;
+      font-size: 0.72rem;
+      min-width: 2rem;
+    }
+
+    /* Speed + Follow row */
+    .narrate-pop-settings-row {
+      border-top: 1px solid var(--border);
+      padding-top: 0.4rem;
+      margin-top: 0.1rem;
+      gap: 0.75rem;
+    }
+
+    /* Record scope row */
+    .narrate-pop-record-row .narrate-record-scope {
+      width: 100%;
+    }
+
     /* ---- Time displays ---- */
     .narrate-time {
-      font-size: 0.76rem;
+      font-size: 0.75rem;
       color: var(--accent2-hover);
       font-variant-numeric: tabular-nums;
       min-width: 2.4rem;
       text-align: center;
       flex-shrink: 0;
-    }
-
-    /* ---- Relative seek buttons cluster ---- */
-    .narrate-seek-btns {
-      display: flex;
-      gap: 0.15rem;
-      flex-shrink: 0;
-    }
-    .narrate-seek-btns .narrate-btn {
-      padding: 0.25rem 0.35rem;
-      font-size: 0.72rem;
-      min-width: 2.2rem;
     }
 
     /* ---- Form controls ---- */
@@ -828,6 +980,9 @@ function injectStyles(): void {
       flex-shrink: 0;
       white-space: nowrap;
     }
+    .narrate-follow-label {
+      margin-left: auto;
+    }
     .narrate-select {
       padding: 0.18rem 0.28rem;
       background: var(--surface2);
@@ -838,22 +993,7 @@ function injectStyles(): void {
     }
     .narrate-record-scope { min-width: 6rem; }
 
-    /* ---- Vertical divider between options and record group ---- */
-    .narrate-divider {
-      width: 1px;
-      height: 1.2rem;
-      background: var(--border);
-      flex-shrink: 0;
-      margin: 0 0.15rem;
-    }
-
-    /* ---- Record group ---- */
-    .narrate-record-group {
-      display: flex;
-      align-items: center;
-      gap: 0.22rem;
-      flex-shrink: 0;
-    }
+    /* ---- Page range inputs ---- */
     .narrate-page-input {
       width: 3.4rem;
       padding: 0.18rem 0.28rem;
@@ -872,14 +1012,13 @@ function injectStyles(): void {
       flex-shrink: 0;
     }
 
-    /* ---- Round red record button (#39) ---- */
+    /* ---- Round red record button (trigger + submit inside popover) ---- */
     .narrate-record-dot {
-      /* Circle shape */
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      width: 1.75rem;
-      height: 1.75rem;
+      width: 1.9rem;
+      height: 1.9rem;
       border-radius: 50%;
       border: 2px solid rgba(255,255,255,0.18);
       background: var(--surface2);
@@ -896,7 +1035,13 @@ function injectStyles(): void {
       opacity: 0.45;
       cursor: not-allowed;
     }
-    /* The solid red disc inside the circle */
+    /* Submit button inside record popover is slightly larger */
+    .narrate-record-submit {
+      width: 2.25rem;
+      height: 2.25rem;
+      margin: 0 auto;
+    }
+    /* The solid red disc inside */
     .narrate-record-dot__disc {
       display: block;
       width: 0.8rem;
@@ -905,7 +1050,7 @@ function injectStyles(): void {
       background: #e0352b;
       transition: transform 0.15s;
     }
-    /* While recording: disc shrinks to a rounded square (REC indicator) and pulses */
+    /* While recording: disc pulses */
     .narrate-record-dot.recording .narrate-record-dot__disc {
       border-radius: 3px;
       animation: narrate-rec-pulse 0.9s ease-in-out infinite alternate;
@@ -917,17 +1062,6 @@ function injectStyles(): void {
     @keyframes narrate-rec-pulse {
       from { opacity: 1;   transform: scale(1);    background: #e0352b; }
       to   { opacity: 0.55; transform: scale(0.82); background: #ff5c54; }
-    }
-
-    /* ---- Status span ---- */
-    .narrate-status {
-      font-size: 0.78rem;
-      color: var(--accent);
-      min-width: 8rem;
-      text-align: right;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
     }
   `;
   document.head.appendChild(style);
