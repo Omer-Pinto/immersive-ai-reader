@@ -900,12 +900,16 @@ function injectStyles(): void {
       flex-shrink: 0;
     }
 
-    /* ---- Popover panel — matches Appearance/Search visual language ---- */
+    /* ---- Popover panel — matches Appearance/Search visual language ----
+       The narration bar sits near the TOP of the reading area, so popovers
+       open DOWNWARD (below the trigger) to avoid being clipped off the top. */
     .narrate-popover {
       position: absolute;
-      bottom: calc(100% + 8px);
+      top: calc(100% + 8px);
       right: 0;
       z-index: 9999;
+      max-height: 70vh;
+      overflow-y: auto;
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 8px;
