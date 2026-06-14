@@ -4,7 +4,15 @@ Running list of features to add and bugs to fix, captured while actively using t
 
 Status legend: `[ ]` open · `[~]` in progress · `[x]` done
 
-All work lands on branch `bug-fixes-and-new-features` (live on port 6160) and is merged to `main` only after testing.
+> ## ▶ NEXT UP: RECORDING (#40–#44)
+> Rounds 1–6 are **done and merged to `master`** (live on 6060). The next work to tackle is the **recording system**, which is slow, resource-heavy, and unreliable:
+> - **#40** Recording is far too slow / pins ~6 cores
+> - **#41** Recording download stalls / never saves for larger ranges
+> - **#42** Live recording progress (show % to the user)
+> - **#43** Server-side file save + accumulating/stoppable (keep partial on stop)
+> - **#44** Lock the Record button while recording
+>
+> These are one system — tackle them together (server-side streamed-to-file + cache reuse + compression + progress + lock). See the Round 7 section below for full detail.
 
 ---
 
@@ -228,37 +236,101 @@ Scope: a real rewrite of the narration playback engine in `narration-panel.ts` (
 >
 > Note: most of these touch the reader header / control bar / `src/index.html` and overlap heavily, so they are NOT all cleanly parallelizable — group/sequence the header+control-bar ones, keep the panel/AI refactors (`toc-panel.ts`, `summary-panel.ts`) separate.
 
+> **Status (2026-06-14):** all of #33–#39 are implemented and **browser-verified on `advance_ui_refactor` / port 6160**, then refined per testing feedback. Pending the user's explicit approval to merge the integration branch → `master`. (Header treatment is being reworked separately — see #45.)
+
 ## 33. Contents as a left slide-in side panel
-`[ ]` feature / UX
+`[x]` done — left slide-in via a `≡` icon (far-left), close `×`; tree + active-page highlight kept; first-open highlight bug fixed.
 
 The table of contents should be a **left side panel that is closed by default** and opened by clicking an icon (e.g. a list/contents icon). It slides in from the left; click again / a close affordance hides it. Keep the existing TOC tree behavior (#11) and active-page highlight (#1) inside it. Files: `src/render/toc-panel.ts`, `src/index.html`, `src/main.ts`.
 
 ## 34. AI Companion as a right slide-in side panel
-`[ ]` feature / UX
+`[x]` done — right slide-in via a `✨` icon, close `×`.
 
 Same treatment for the AI Companion ("ask/summarize") panel: a **right side panel, closed by default**, opened via an icon. Files: `src/render/summary-panel.ts`, `src/index.html`, `src/main.ts`.
 
 ## 35. AI Companion panel — UI/UX refactor
-`[ ]` bug / UX
+`[x]` done — grouped WINDOW / SOURCE / MODEL sections, prominent Run; missing-API-key message kept.
 
 The AI Companion panel itself looks like a mess — everything is written in one block with no rows, grouping, or color. Refactor it into a clean, well-structured UI (clear rows/sections, sensible spacing and color/hierarchy). **Keep every part**, including the missing-API-key message (it's important) — just present it properly. Files: `src/render/summary-panel.ts`.
 
 ## 36. Browser-style search (Ctrl+F to open, ESC to close)
-`[ ]` feature / UX
+`[x]` done — Ctrl/Cmd+F opens its own right-aligned find row (prefilled from selection), ESC closes from anywhere; count + up/down + ×.
 
 The search box + up/down (prev/next match) buttons should NOT be always visible. They appear only when **Ctrl/Cmd+F** is pressed and disappear on **ESC**. Model it on a browser's in-page find bar: a small popup with a text input (empty, or prefilled from the current mouse selection), a match counter (`0/0`, `1/2`, …), up/down arrows to step matches, and an **×** to close. Keep all existing search functionality. Files: `src/render/search-bar.ts`, `src/index.html`, `src/main.ts`.
 
 ## 37. Theme + page-color in one icon menu; color swatches; better library picker
-`[ ]` feature / UX
+`[x]` done — single `☀` Appearance menu with page-bg swatches + theme list; Library uses the same icon (themes-only).
 
 Collapse the Themes control and the PDF page-background control (#28) into a **single button with an icon** (sun/appearance icon) that pops up the options. The page-background choices (**White / Dark / Sepia**) should be **square color swatch buttons, not text** — the current text buttons look bad. The theme picker in the **Library** view should likewise be shown better than plain text. Files: `src/render/theme.ts`, `src/index.html`, `src/render/library.ts`.
 
 ## 38. Consolidate the control bar to ~2 rows
-`[ ]` UX
+`[x]` done — now a single control row: nav + Play; the listen controls appear inline only while playing; Record opens a one-line popover. (Play position nudge = #45.)
 
 The narration/reader controls currently span ~3 rows. With the panels (#33/#34), search (#36), and appearance (#37) moved out, consolidate to about **1 control row + 1 audio row**. **Do not remove any control** — only reorder/regroup. Files: `src/index.html`, `src/render/narration-panel.ts`.
 
 ## 39. Record as a red round record button (icon, not text)
-`[ ]` UX
+`[x]` done — evolved per feedback into a red **"Record"** text button that opens a one-line popover (scope + range + the single round red record dot inside).
 
 Replace the text "⏺ Record" with the familiar **round red record button** (no text), with **"Record"** as a tooltip (`title`/`aria-label`). Keep the record range/scope controls reachable. Files: `src/render/narration-panel.ts`, `src/index.html`.
+
+---
+
+## Round 7 — recording performance (2026-06-14)
+
+## 40. Recording is far too slow and resource-heavy (NEXT to tackle)
+`[ ]` performance / backend
+
+Recording a chapter is painfully slow and hammers the machine. Real case: AI Engineering, chapter 2 = pages 72–135 (**64 pages**) took **~16 min** of synthesis pinned at **~640% CPU (≈6 cores)** and produced a **~½ GB** WAV that then took a long time to download in the browser. There is also **no progress indicator** — the user can't tell how far along they are.
+
+**Root causes (from `backend/app/main.py` `GET /books/{id}/narration/record`):**
+- Synthesizes **every page fresh and sequentially** via `_tts.synthesize(...)` — it does **not reuse** the per-chunk synthesis cache that live playback already builds in `~/.immersive_reader/audio_cache`.
+- Holds the **entire** range's audio in RAM (`sample_arrays` → one big `np.concatenate`) and returns it as a single **uncompressed WAV** in one buffered `Response` (hence the huge file + slow browser download).
+- The request is **synchronous and opaque**: no per-page logging, no progress endpoint, returns only when fully done; if the browser tab closes / the Mac sleeps mid-download, the result is lost.
+
+**Recommendations (roughly in priority order):**
+1. **Reuse the synthesis cache** that playback populates, instead of re-synthesizing each page from scratch — likely the single biggest win for pages already listened to.
+2. **Stream/write to a file server-side** (write each page as it's synthesized) instead of buffering the whole thing in RAM and shipping one giant blob — removes the memory blowup and the browser-choking download.
+3. **Expose progress** — a job/progress readout (pages done / total, ETA) so the user isn't guessing; pairs naturally with (2) as a background job that's downloadable when ready.
+4. **Compress the output** (Opus/MP3 ≈ 10× smaller than WAV) so the download is seconds, not minutes.
+5. Optionally **parallelize** page synthesis across cores (carefully — it already saturates the CPU; the goal is throughput per page, not just more concurrency).
+
+> Context: the old 50-page record cap was just removed (per user request) — which is what surfaced this at 64 pages. The cap was a band-aid for exactly this slowness; the real fix is the above.
+
+## 41. Recording download stalls / never saves for larger ranges
+`[ ]` bug
+
+The recorded WAV **fails to download** for non-trivial page ranges, even though the server finished. Observed: a 9-page job (book 10, pages 58–66) and a 64-page job (book 11, pages 72–135) — in both the backend returned `200 OK` and went idle, but the browser download **stuck and then disappeared** (no file in `~/Downloads`, no `.crdownload`). A small **5-page** recording downloaded fine.
+
+Not a code regression in the record path: `src/core/api.ts` (`recordNarration`) and the record button's download handler in `narration-panel.ts` are **unchanged** from the working version; the only backend change was removing the 50-page cap. So this is a pre-existing fragility that bigger ranges expose.
+
+Likely cause (tie-in with #40): the whole WAV is delivered as one **giant in-memory Blob** and saved via `URL.createObjectURL` + an anchor `click()`, with `URL.revokeObjectURL` called **immediately** after `click()`. For medium/large blobs this can stall or get dropped — possibly compounded by tab memory pressure after an earlier ~½ GB download attempt in the same tab.
+
+Things to investigate / fix:
+- Don't revoke the object URL synchronously right after `click()` (revoke on a delay / after the download starts), and/or use a streamed/file-backed download instead of an in-memory Blob.
+- Better: fold into #40 — **stream the audio to a file server-side** and hand the browser a normal file download (or a link), so there's never a giant client-side Blob to choke on. **Compressing** the output (Opus/MP3) also shrinks it ~10×, making the download trivially reliable.
+- Add a visible success/fail state so a dropped download doesn't silently vanish.
+
+## 42. Live recording progress (show % to the user)
+`[ ]` feature / UX
+
+Recording takes ages and gives no feedback. While a recording runs, show the user a **live progress percentage** (e.g. pages done / total, or % complete, ideally with an ETA) so they know what's already been captured and how long is left. Requires the backend to report progress (see #40 rec. #3 — a job/progress readout) and the UI to display it. Files: backend record endpoint, `src/render/narration-panel.ts`.
+
+## 43. Server-side file save + accumulating (stoppable, keep partial) recording
+`[ ]` feature / backend
+
+Save the recording **server-side to a file** instead of pushing a giant Blob to the browser (the cause of #41). Preferably **accumulate the WAV as it goes** so the user can **stop a recording mid-way and still keep everything recorded up to the stop point** (write/append each page's audio to the output file as it's synthesized, rather than buffering the whole thing in RAM and only writing at the end). Pairs with #40 (stream-to-file) and #42 (progress). Files: backend record endpoint; UI gets a "stop & keep" affordance.
+
+## 44. Lock the Record button while recording
+`[ ]` bug / UX
+
+While a recording is in progress, **disable/lock the Record control** so it can't be triggered again — prevents double-record / overlapping requests (which double CPU and confuse the download). Re-enable when the recording finishes or is stopped. Files: `src/render/narration-panel.ts`.
+
+## 45. Header: integrate the app icon + a nicer "book opened" treatment
+`[x]` done — verified on 6160 (`advance_ui_refactor`).
+
+Real app icon (`public/icon.png`, swapped to icon2) + wordmark **"IMMERSIVE AI READER"** are **larger and centered** in the header. The open book shows on the **left** as a bigger accent-colored label **"Currently opened book:"** + the **full** book title (no mid-word truncation). ≡/📚 stay far left, ☀/✨ far right. Play button nudged right with a divider so it's clear of "Go to page". Files: `src/index.html`, `src/main.ts`, `src/render/narration-panel.ts`, `public/icon.png`.
+
+## 46. Contents and AI Companion side panels should be symmetric
+`[x]` done — verified on 6160.
+
+The left Contents slide-in panel was narrower (260px) than the right AI Companion panel (320px). Both are now **320px** (symmetric). Files: `src/render/toc-panel.ts`.
