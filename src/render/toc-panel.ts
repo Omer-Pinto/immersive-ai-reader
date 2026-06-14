@@ -475,12 +475,12 @@ function injectStyles(): void {
       transition: width 0.2s ease, border-right-width 0.2s ease;
     }
     #toc-panel.toc-panel--open {
-      width: 260px;
+      width: 320px;
       border-right-width: 1px;
       overflow-y: auto;
     }
     .toc-panel-inner {
-      width: 260px;
+      width: 320px;
       padding: 1rem 0;
       display: flex;
       flex-direction: column;

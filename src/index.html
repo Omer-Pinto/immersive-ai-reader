@@ -142,8 +142,10 @@
         align-items: center;
         gap: 0.38rem;
         min-width: 0;
-        /* Cap width so a long title never reaches the centered brand */
-        max-width: 26ch;
+        /* Cap width so a long title never reaches the centered brand.
+           calc(50% - 170px) clears the absolutely-centered brand at normal
+           widths while keeping full normal-length titles visible. */
+        max-width: calc(50% - 170px);
         overflow: hidden;
         flex-shrink: 1;
       }
@@ -153,7 +155,7 @@
       /* "Currently opened book:" label — muted/accent color to distinguish
          it from the title text */
       #book-label {
-        font-size: 0.72rem;
+        font-size: 0.9rem;
         font-weight: 500;
         color: var(--accent);
         white-space: nowrap;
