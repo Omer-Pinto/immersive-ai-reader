@@ -682,6 +682,20 @@ export async function initReader(
    * file-input flow and the Library (which fetches bytes from the backend).
    */
   async function openBytes(bytes: Uint8Array): Promise<{ numPages: number }> {
+    // Clear the previous book's rendered pages immediately so they never
+    // linger on-screen while the new PDF is being fetched/parsed (flash fix).
+    observer.disconnect();
+    safePageScroll.innerHTML = "";
+    slots.length = 0;
+    safePageScroll.classList.remove("active");
+    safeEmptyState.style.display = "";
+    // Reset stale overlay state that referenced the old document's slots.
+    markedRange = null;
+    // Clear any painted selection highlights from the old document (the DOM
+    // nodes were wiped by innerHTML = "" above, but the native browser
+    // selection should also be dropped so it doesn't reference dead nodes).
+    window.getSelection()?.removeAllRanges();
+
     const result = await reader.openDocument(bytes);
 
     safePageInput.max = String(result.numPages);
