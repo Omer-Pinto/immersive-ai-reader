@@ -4,15 +4,15 @@ Running list of features to add and bugs to fix, captured while actively using t
 
 Status legend: `[ ]` open · `[~]` in progress · `[x]` done
 
-> ## ▶ NEXT UP: RECORDING (#40–#44)
-> Rounds 1–6 are **done and merged to `master`** (live on 6060). The next work to tackle is the **recording system**, which is slow, resource-heavy, and unreliable:
-> - **#40** Recording is far too slow / pins ~6 cores
-> - **#41** Recording download stalls / never saves for larger ranges
-> - **#42** Live recording progress (show % to the user)
-> - **#43** Server-side file save + accumulating/stoppable (keep partial on stop)
-> - **#44** Lock the Record button while recording
+> ## ✅ RECORDING (#40–#44) — DONE on `fix_recording`/6160, awaiting merge approval
+> Rounds 1–6 are **done and merged to `master`** (live on 6060). Round 7 (the **recording system**) is now **rebuilt and browser-verified on `fix_recording` / port 6160**, pending the user's explicit approval to merge → `master`:
+> - **#40** ✅ job-based, **streamed to a file on disk** (no RAM blowup), **MP3** output (~10× smaller; 3 pages ≈ 2.8 MB vs the old ~½ GB WAV), reuses the per-chunk synthesis cache.
+> - **#41** ✅ download fixed — server serves a normal file via `FileResponse`; the browser downloads via a plain anchor href (**no in-memory Blob, no `createObjectURL`/`revoke`**). Verified the file actually lands.
+> - **#42** ✅ live progress — `Recording page X/Y (Z%)…` polled from a server progress endpoint.
+> - **#43** ✅ server-side file save + **stop & keep partial** — stop finishes the in-flight page, finalizes a valid MP3 of everything done so far (verified: 5-page job stopped at page 2 → playable 2-page file).
+> - **#44** ✅ Record + all its controls lock while a job runs; re-enable on done/stop/error.
 >
-> These are one system — tackle them together (server-side streamed-to-file + cache reuse + compression + progress + lock). See the Round 7 section below for full detail.
+> All five verified end-to-end in a real browser (live progress climbing, controls locking, stop-keep-partial, native download of a valid MP3) — not just green tests.
 
 ---
 
@@ -278,7 +278,7 @@ Replace the text "⏺ Record" with the familiar **round red record button** (no 
 ## Round 7 — recording performance (2026-06-14)
 
 ## 40. Recording is far too slow and resource-heavy (NEXT to tackle)
-`[ ]` performance / backend
+`[x]` done on `fix_recording`/6160 — streamed-to-file background job, MP3 output (~10× smaller), reuses the per-chunk synthesis cache. Pending merge approval.
 
 Recording a chapter is painfully slow and hammers the machine. Real case: AI Engineering, chapter 2 = pages 72–135 (**64 pages**) took **~16 min** of synthesis pinned at **~640% CPU (≈6 cores)** and produced a **~½ GB** WAV that then took a long time to download in the browser. There is also **no progress indicator** — the user can't tell how far along they are.
 
@@ -297,7 +297,7 @@ Recording a chapter is painfully slow and hammers the machine. Real case: AI Eng
 > Context: the old 50-page record cap was just removed (per user request) — which is what surfaced this at 64 pages. The cap was a band-aid for exactly this slowness; the real fix is the above.
 
 ## 41. Recording download stalls / never saves for larger ranges
-`[ ]` bug
+`[x]` done on `fix_recording`/6160 — server serves the file via `FileResponse`; browser downloads via a plain anchor href (no in-memory Blob, no immediate `revokeObjectURL`). Verified the file actually downloads. Pending merge approval.
 
 The recorded WAV **fails to download** for non-trivial page ranges, even though the server finished. Observed: a 9-page job (book 10, pages 58–66) and a 64-page job (book 11, pages 72–135) — in both the backend returned `200 OK` and went idle, but the browser download **stuck and then disappeared** (no file in `~/Downloads`, no `.crdownload`). A small **5-page** recording downloaded fine.
 
@@ -311,17 +311,17 @@ Things to investigate / fix:
 - Add a visible success/fail state so a dropped download doesn't silently vanish.
 
 ## 42. Live recording progress (show % to the user)
-`[ ]` feature / UX
+`[x]` done on `fix_recording`/6160 — UI polls a server progress endpoint and shows `Recording page X/Y (Z%)…` live. Pending merge approval.
 
 Recording takes ages and gives no feedback. While a recording runs, show the user a **live progress percentage** (e.g. pages done / total, or % complete, ideally with an ETA) so they know what's already been captured and how long is left. Requires the backend to report progress (see #40 rec. #3 — a job/progress readout) and the UI to display it. Files: backend record endpoint, `src/render/narration-panel.ts`.
 
 ## 43. Server-side file save + accumulating (stoppable, keep partial) recording
-`[ ]` feature / backend
+`[x]` done on `fix_recording`/6160 — each page is written to the output file as it's synthesized; Stop finishes the in-flight page and finalizes a valid MP3 of everything done so far (verified: 5-page job stopped at page 2 → playable 2-page file). Pending merge approval.
 
 Save the recording **server-side to a file** instead of pushing a giant Blob to the browser (the cause of #41). Preferably **accumulate the WAV as it goes** so the user can **stop a recording mid-way and still keep everything recorded up to the stop point** (write/append each page's audio to the output file as it's synthesized, rather than buffering the whole thing in RAM and only writing at the end). Pairs with #40 (stream-to-file) and #42 (progress). Files: backend record endpoint; UI gets a "stop & keep" affordance.
 
 ## 44. Lock the Record button while recording
-`[ ]` bug / UX
+`[x]` done on `fix_recording`/6160 — Record trigger/submit + scope/range inputs all lock while a job runs; re-enable on done/stop/error (browser-verified). Pending merge approval.
 
 While a recording is in progress, **disable/lock the Record control** so it can't be triggered again — prevents double-record / overlapping requests (which double CPU and confuse the download). Re-enable when the recording finishes or is stopped. Files: `src/render/narration-panel.ts`.
 
@@ -344,3 +344,40 @@ The **Library** screen (the first thing the user sees) doesn't show the app bran
 `[x]` done — merged to `master` (live on 6060).
 
 When opening a different book, the reader briefly showed the PREVIOUS book's pages while the new PDF loaded. Cause: `openBook()` revealed the reader and fetched the whole PDF before clearing. Fix: a `beginLoading()` step in `renderer.ts` clears the page area and shows a brief "Loading…" the instant a book is picked, BEFORE the fetch — so the old book never shows. (The short "Loading…" the user now sees is correct/expected, not stale content.) Files: `src/main.ts`, `src/render/renderer.ts`.
+
+---
+
+## Round 8 — recording polish + chapter-nav bugs + disk hygiene (2026-06-15)
+
+> Round 7 (recording rewrite #40–#44) was merged to `master` and is live on 6060. The following surfaced while testing it.
+
+## 50. Status line shows a cut-off sentence
+`[ ]` bug / UX
+
+The narration status line truncates mid-sentence — e.g. `Downloaded recording for pages 95–100.` is shown clipped. **Rule: never show a cut-off sentence anywhere, EXCEPT inside the AI Companion panel showing a page summary** (where long, clipped text is expected). Status/toast messages must show in full (wrap, or be short enough to fit). Files: `src/render/narration-panel.ts` (status styling), wherever the status element is clipped via CSS overflow/ellipsis.
+
+## 51. Chapter navigation + record scope range bugs
+`[ ]` bug
+
+Two related bugs in the record range controls:
+1. **Next/Previous chapter only updates the lower (from) page** of the record range, not where you actually land — moving between chapters moves "only the first page in the range".
+2. Selecting **"Entire chapter"** or **"Rest of chapter"** scope **does not update the upper (to) page** — only the lower bound changes, so the range is wrong. Both bounds must update to the chapter span. Files: `src/render/narration-panel.ts` (`resolveRecordRange`, chapter-span handling), `src/core/chapters.ts`.
+
+## 52. Mutually exclusive Play and Record
+`[ ]` bug / UX
+
+Play and Record must not run at once. While **recording**, the **Play** control must be disabled; while **playing**, the **Record** control must be disabled. Re-enable each when the other finishes/stops. (Complements #44, which already locks Record against double-record.) Files: `src/render/narration-panel.ts`.
+
+## 53. Success message: short + green
+`[ ]` UX
+
+The download-complete message (e.g. `Downloaded recording for pages 59–94.`) should be a **short, green success message** so it reads clearly as "all OK". Files: `src/render/narration-panel.ts` (status styling / success state).
+
+## 54. Background eviction for recordings + audio cache (disk hygiene)
+`[ ]` feature / backend
+
+Neither `~/.immersive_reader/recordings/` nor `~/.immersive_reader/audio_cache/` is ever cleaned — the cache is already ~1.6 GB (2143 chunk files) and recordings accumulate (~53 MB). On **each new recording**, run a **background eviction**:
+- **audio_cache**: delete oldest chunk files until the dir is ≤ **1 GB**.
+- **recordings**: delete oldest finished (non-active) recordings until the dir is ≤ **100 MB**. Never delete the currently-active job's file.
+- Consider **deleting the server-side recording immediately once the browser finishes downloading it** — the file is already in `~/Downloads`, so the backend copy is redundant. (Needs a "download done" signal, or just rely on the eviction cap.)
+Files: `backend/app/recording.py` (or a small `backend/app/eviction.py`), `backend/app/tts.py` (cache dir is owned there).
