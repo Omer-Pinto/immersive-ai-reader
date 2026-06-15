@@ -4,18 +4,6 @@ Running list of features to add and bugs to fix, captured while actively using t
 
 Status legend: `[ ]` open · `[~]` in progress · `[x]` done
 
-> ## ✅ RECORDING (#40–#44) — DONE on `fix_recording`/6160, awaiting merge approval
-> Rounds 1–6 are **done and merged to `master`** (live on 6060). Round 7 (the **recording system**) is now **rebuilt and browser-verified on `fix_recording` / port 6160**, pending the user's explicit approval to merge → `master`:
-> - **#40** ✅ job-based, **streamed to a file on disk** (no RAM blowup), **MP3** output (~10× smaller; 3 pages ≈ 2.8 MB vs the old ~½ GB WAV), reuses the per-chunk synthesis cache.
-> - **#41** ✅ download fixed — server serves a normal file via `FileResponse`; the browser downloads via a plain anchor href (**no in-memory Blob, no `createObjectURL`/`revoke`**). Verified the file actually lands.
-> - **#42** ✅ live progress — `Recording page X/Y (Z%)…` polled from a server progress endpoint.
-> - **#43** ✅ server-side file save + **stop & keep partial** — stop finishes the in-flight page, finalizes a valid MP3 of everything done so far (verified: 5-page job stopped at page 2 → playable 2-page file).
-> - **#44** ✅ Record + all its controls lock while a job runs; re-enable on done/stop/error.
->
-> All five verified end-to-end in a real browser (live progress climbing, controls locking, stop-keep-partial, native download of a valid MP3) — not just green tests.
-
----
-
 ## Round 1
 
 ## 1. Active page indicator in the contents list
