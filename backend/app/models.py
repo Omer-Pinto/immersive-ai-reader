@@ -89,3 +89,27 @@ class AiStatusResponse(BaseModel):
     """Whether an OpenAI key is configured on the server (for UI status)."""
 
     has_key: bool
+
+
+# ---------------------------------------------------------------------------
+# Recording (background job) — issues #40/#41/#43
+# ---------------------------------------------------------------------------
+
+
+class RecordStartResponse(BaseModel):
+    """Returned immediately by POST …/record to give the client a job handle."""
+
+    job_id: str
+    total_pages: int
+
+
+class RecordProgressResponse(BaseModel):
+    """Progress snapshot for a recording job."""
+
+    job_id: str
+    status: str  # "running" | "done" | "stopped" | "error"
+    pages_done: int
+    total_pages: int
+    percent: float  # 0.0 – 100.0, rounded to 1 dp
+    error: str | None
+    download_ready: bool
