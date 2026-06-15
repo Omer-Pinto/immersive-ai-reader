@@ -352,29 +352,29 @@ When opening a different book, the reader briefly showed the PREVIOUS book's pag
 > Round 7 (recording rewrite #40–#44) was merged to `master` and is live on 6060. The following surfaced while testing it.
 
 ## 50. Status line shows a cut-off sentence
-`[ ]` bug / UX
+`[x]` done — merged to `master` (live on 6060). Status CSS no longer clips (wraps; no ellipsis/nowrap/max-width).
 
 The narration status line truncates mid-sentence — e.g. `Downloaded recording for pages 95–100.` is shown clipped. **Rule: never show a cut-off sentence anywhere, EXCEPT inside the AI Companion panel showing a page summary** (where long, clipped text is expected). Status/toast messages must show in full (wrap, or be short enough to fit). Files: `src/render/narration-panel.ts` (status styling), wherever the status element is clipped via CSS overflow/ellipsis.
 
 ## 51. Chapter navigation + record scope range bugs
-`[ ]` bug
+`[x]` done — merged to `master`. Chapter scopes set BOTH bounds (Entire = start–end, Rest = current–end); Next/Prev-chapter re-derives both (browser-verified 59–94 → 95–130).
 
 Two related bugs in the record range controls:
 1. **Next/Previous chapter only updates the lower (from) page** of the record range, not where you actually land — moving between chapters moves "only the first page in the range".
 2. Selecting **"Entire chapter"** or **"Rest of chapter"** scope **does not update the upper (to) page** — only the lower bound changes, so the range is wrong. Both bounds must update to the chapter span. Files: `src/render/narration-panel.ts` (`resolveRecordRange`, chapter-span handling), `src/core/chapters.ts`.
 
 ## 52. Mutually exclusive Play and Record
-`[ ]` bug / UX
+`[x]` done — merged to `master`. Play disabled while recording (locks on click, holds throughout, re-enables on finish/stop/error); Record disabled while narration plays. Browser-verified both directions.
 
 Play and Record must not run at once. While **recording**, the **Play** control must be disabled; while **playing**, the **Record** control must be disabled. Re-enable each when the other finishes/stops. (Complements #44, which already locks Record against double-record.) Files: `src/render/narration-panel.ts`.
 
 ## 53. Success message: short + green
-`[ ]` UX
+`[x]` done — merged to `master`. Short green "✓ Saved pages X–Y" that persists (no longer wiped by control refresh).
 
 The download-complete message (e.g. `Downloaded recording for pages 59–94.`) should be a **short, green success message** so it reads clearly as "all OK". Files: `src/render/narration-panel.ts` (status styling / success state).
 
 ## 54. Background eviction for recordings + audio cache (disk hygiene)
-`[ ]` feature / backend
+`[x]` done — merged to `master`. On each record, a daemon thread caps `audio_cache` ≤1 GB and `recordings` ≤100 MB (oldest-first, skips the active job's file). Caps overridable via `AUDIO_CACHE_MAX_BYTES`/`RECORDINGS_MAX_BYTES`. (Note: the immediate-delete-after-download idea was not done; the size cap covers it.)
 
 Neither `~/.immersive_reader/recordings/` nor `~/.immersive_reader/audio_cache/` is ever cleaned — the cache is already ~1.6 GB (2143 chunk files) and recordings accumulate (~53 MB). On **each new recording**, run a **background eviction**:
 - **audio_cache**: delete oldest chunk files until the dir is ≤ **1 GB**.
