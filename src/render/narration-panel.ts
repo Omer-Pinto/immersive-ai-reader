@@ -260,11 +260,13 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
 
   function lockRecordControls(): void {
     updateRecordControls(true);
+    playBtn.disabled = true;             // #52: lock Play while recording
     recordBtn.classList.add("recording");
   }
 
   function unlockRecordControls(): void {
     updateRecordControls(false);
+    playBtn.disabled = bookId === null;  // #52: re-enable Play when recording ends
     recordBtn.classList.remove("recording");
     recordJobId = null;
   }
