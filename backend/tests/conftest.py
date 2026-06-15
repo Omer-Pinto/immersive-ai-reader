@@ -32,6 +32,7 @@ def client(tmp_path: Path) -> TestClient:
         audio_cache_dir=str(tmp_path / "audio"),
         books_dir=str(tmp_path / "books"),
         cover_cache_dir=str(tmp_path / "cover"),
+        recordings_dir=str(tmp_path / "recordings"),
     )
     with TestClient(app) as c:
         yield c

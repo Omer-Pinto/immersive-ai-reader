@@ -14,7 +14,14 @@
  * pages are 0-based; the reader is 1-based — this module owns the ±1 mapping.
  */
 import type { Reader } from "../core/reader.js";
-import { getNarrationPlan, pageChunkUrl, recordNarration } from "../core/api.js";
+import {
+  getNarrationPlan,
+  pageChunkUrl,
+  startRecording,
+  getRecordProgress,
+  stopRecording,
+  recordDownloadUrl,
+} from "../core/api.js";
 import { buildChapters, chapterForPage, type ChapterSpan } from "../core/chapters.js";
 import type { OutlineNode } from "../core/outline.js";
 
@@ -121,6 +128,7 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
   const recordFromEl = bar.querySelector<HTMLInputElement>("#narrate-record-from")!;
   const recordToEl = bar.querySelector<HTMLInputElement>("#narrate-record-to")!;
   const recordBtn = bar.querySelector<HTMLButtonElement>("#narrate-record-btn")!;
+  const recordStopBtn = bar.querySelector<HTMLButtonElement>("#narrate-record-stop-btn")!;
   const recordScopeSel = bar.querySelector<HTMLSelectElement>("#narrate-record-scope")!;
   const whenPlaying = bar.querySelector<HTMLElement>("#narrate-when-playing")!;
 
@@ -131,6 +139,10 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
   let chapters: ChapterSpan[] = [];
   // ---- Live reader page (1-based); updated via onPageChange ----
   let currentReaderPage = 1;
+
+  // ---- Recording job state ----
+  let recordJobId: string | null = null;
+  let recordPollInterval: ReturnType<typeof setInterval> | null = null;
 
   // ---- Narration state ----
   let status: Status = "idle";
@@ -180,28 +192,52 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     else if (status === "error") statusEl.textContent = "Narration error.";
     else statusEl.textContent = bookId === null ? "Open a book to listen." : "";
 
-    updateRecordControls();
+    updateRecordControls(recordJobId !== null);
   }
 
   // ------------------------------------------------------------------
-  // Record: synthesize page range → downloadable WAV
+  // Record: synthesize page range → downloadable MP3
   // ------------------------------------------------------------------
 
   // (chapter lookup uses chapterForPage from ../core/chapters.ts, applied to `chapters`)
 
-  function updateRecordControls(): void {
+  function updateRecordControls(locked = false): void {
     const disabled = bookId === null;
-    recordBtn.disabled = disabled;
-    recordScopeSel.disabled = disabled;
+    // While a job is running (locked=true): disable trigger + scope + inputs + submit.
+    recordBtn.disabled = disabled || locked;
+    recordScopeSel.disabled = disabled || locked;
     const isRange = recordScopeSel.value === "range";
-    recordFromEl.disabled = disabled || !isRange;
-    recordToEl.disabled = disabled || !isRange;
+    recordFromEl.disabled = disabled || locked || !isRange;
+    recordToEl.disabled = disabled || locked || !isRange;
+    recordStopBtn.hidden = !locked;
+    recordStopBtn.disabled = !locked;
+    // The trigger button itself is also locked while recording.
+    const recordTriggerEl = bar.querySelector<HTMLButtonElement>("#narrate-record-trigger");
+    if (recordTriggerEl) recordTriggerEl.disabled = locked;
     if (bookId !== null && pageCount > 0) {
       recordFromEl.max = String(pageCount);
       recordToEl.max = String(pageCount);
       // Default to the live current page (updated via onPageChange on every nav).
       if (!recordFromEl.dataset["userSet"]) recordFromEl.value = String(currentReaderPage);
       if (!recordToEl.dataset["userSet"]) recordToEl.value = String(currentReaderPage);
+    }
+  }
+
+  function lockRecordControls(): void {
+    updateRecordControls(true);
+    recordBtn.classList.add("recording");
+  }
+
+  function unlockRecordControls(): void {
+    updateRecordControls(false);
+    recordBtn.classList.remove("recording");
+    recordJobId = null;
+  }
+
+  function clearRecordPoll(): void {
+    if (recordPollInterval !== null) {
+      clearInterval(recordPollInterval);
+      recordPollInterval = null;
     }
   }
 
@@ -244,29 +280,92 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
       statusEl.textContent = "Record: start page must be <= end page.";
       return;
     }
-    recordBtn.disabled = true;
-    recordBtn.classList.add("recording");
-    recordBtn.dataset["tip"] = "Recording…";
-    statusEl.textContent = `Recording pages ${from}–${to}…`;
+
+    // Clear any stale poll from a previous job.
+    clearRecordPoll();
+
+    // Lock controls immediately so the user can't double-trigger.
+    lockRecordControls();
+    statusEl.textContent = `Starting recording for pages ${from}–${to}…`;
+
+    const currentBookId = bookId;
+
+    let jobId: string;
     try {
       // Backend uses 0-based pages; UI shows 1-based
-      const blob = await recordNarration(bookId, from - 1, to - 1);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `narration-p${from}-${to}.wav`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      statusEl.textContent = `Downloaded narration-p${from}-${to}.wav`;
+      const result = await startRecording(currentBookId, from - 1, to - 1);
+      jobId = result.jobId;
+      recordJobId = jobId;
     } catch (err: unknown) {
       statusEl.textContent = `Record failed: ${err instanceof Error ? err.message : String(err)}`;
-    } finally {
-      recordBtn.disabled = bookId === null;
-      recordBtn.classList.remove("recording");
-      recordBtn.dataset["tip"] = "Start recording";
+      unlockRecordControls();
+      return;
     }
+
+    // Poll every ~1 s for progress.
+    recordPollInterval = setInterval(() => {
+      void (async () => {
+        // Guard: if the book changed or job was cleared, bail.
+        if (recordJobId !== jobId || bookId !== currentBookId) {
+          clearRecordPoll();
+          unlockRecordControls();
+          return;
+        }
+        let progress: Awaited<ReturnType<typeof getRecordProgress>>;
+        try {
+          progress = await getRecordProgress(currentBookId, jobId);
+        } catch {
+          // Transient fetch error — keep polling.
+          return;
+        }
+
+        const { status: jobStatus, pagesDone, totalPages, percent, error, downloadReady } = progress;
+
+        if (jobStatus === "running") {
+          statusEl.textContent = `Recording page ${pagesDone}/${totalPages} (${Math.round(percent)}%)…`;
+          return;
+        }
+
+        // Terminal state: done, stopped, or error.
+        clearRecordPoll();
+
+        if (jobStatus === "error") {
+          statusEl.textContent = `Record failed: ${error ?? "unknown error"}`;
+          unlockRecordControls();
+          return;
+        }
+
+        // done or stopped — trigger native download if the file is ready.
+        if (downloadReady) {
+          const a = document.createElement("a");
+          a.href = recordDownloadUrl(currentBookId, jobId);
+          a.download = "";
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          statusEl.textContent =
+            jobStatus === "stopped"
+              ? `Downloaded partial recording (stopped at page ${pagesDone}/${totalPages}).`
+              : `Downloaded recording for pages ${from}–${to}.`;
+        } else {
+          statusEl.textContent =
+            jobStatus === "stopped"
+              ? `Recording stopped (no audio ready yet).`
+              : `Recording done but file not available.`;
+        }
+        unlockRecordControls();
+      })();
+    }, 1000);
+  });
+
+  recordStopBtn.addEventListener("click", () => {
+    const jobId = recordJobId;
+    if (jobId === null || bookId === null) return;
+    const currentBookId = bookId;
+    statusEl.textContent = "Stopping recording…";
+    stopRecording(currentBookId, jobId).catch(() => {
+      // Ignore stop errors; the poll loop will pick up the final state.
+    });
   });
 
   function cumulativeBefore(i: number): number {
@@ -650,6 +749,8 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
       updateControls();
     },
     reset(): void {
+      clearRecordPoll();
+      recordJobId = null;
       stopPlayback("");
       bookId = null;
       pageCount = 0;
@@ -662,7 +763,7 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     onPageChange(page: number): void {
       currentReaderPage = page;
       // Refresh the record range defaults (only if not user-overridden).
-      updateRecordControls();
+      updateRecordControls(recordJobId !== null);
     },
     setOutline(outline: OutlineNode[]): void {
       chapters = buildChapters(outline, pageCount);
@@ -735,6 +836,9 @@ function buildBarHTML(): string {
           <input id="narrate-record-to" class="narrate-page-input" type="number" min="1" value="1" aria-label="Record to page" />
           <button id="narrate-record-btn" class="narrate-record-submit" aria-label="Start recording" data-tip="Start recording" disabled>
             <span class="narrate-record-dot__disc" aria-hidden="true"></span>
+          </button>
+          <button id="narrate-record-stop-btn" class="narrate-btn narrate-btn--record-stop" aria-label="Stop recording and keep partial" data-tip="Stop and keep partial" disabled hidden>
+            Stop
           </button>
         </div>
       </span>
@@ -1040,6 +1144,24 @@ function injectStyles(): void {
     @keyframes narrate-rec-pulse {
       from { opacity: 1;   transform: scale(1);    background: #e0352b; }
       to   { opacity: 0.55; transform: scale(0.82); background: #ff5c54; }
+    }
+
+    /* ---- Stop recording button (inside popover, only shown while job running) ---- */
+    .narrate-btn--record-stop {
+      background: #555;
+      color: #fff;
+      font-weight: 600;
+      font-size: 0.78rem;
+      padding: 0.2rem 0.55rem;
+      border-radius: 4px;
+      flex-shrink: 0;
+    }
+    .narrate-btn--record-stop:hover:not(:disabled) {
+      background: #444;
+    }
+    .narrate-btn--record-stop:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
     }
   `;
   document.head.appendChild(style);

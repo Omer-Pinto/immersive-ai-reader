@@ -17,7 +17,7 @@ import pymupdf
 
 logger = logging.getLogger(__name__)
 from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 
 from .ai import (
     OPENAI_RESPONSES_API_URL,
@@ -37,10 +37,13 @@ from .models import (
     NarrationTextResponse,
     PageNarrationTextResponse,
     PositionResponse,
+    RecordProgressResponse,
+    RecordStartResponse,
     SearchHit,
     SectionResponse,
     SetPositionRequest,
 )
+from .recording import RecordingRegistry
 from .sections import (
     get_current_section,
     get_section_by_sec_id,
@@ -55,6 +58,7 @@ from .tts import DEFAULT_CACHE_DIR, TTSService
 DEFAULT_DB_PATH = str(Path.home() / ".immersive_reader" / "library.db")
 DEFAULT_BOOKS_DIR = str(Path.home() / ".immersive_reader" / "books")
 DEFAULT_COVER_CACHE_DIR = str(Path.home() / ".immersive_reader" / "cover_cache")
+DEFAULT_RECORDINGS_DIR = str(Path.home() / ".immersive_reader" / "recordings")
 
 
 def _make_default_db_factory() -> Callable[[], sqlite3.Connection]:  # pragma: no cover
@@ -95,6 +99,7 @@ def create_app(
     audio_cache_dir: str | None = None,
     books_dir: str | None = None,
     cover_cache_dir: str | None = None,
+    recordings_dir: str | None = None,
     warm: bool = False,
     openai_api_key: str | None = None,
     ai_post: Callable[[dict[str, Any], str], tuple[int, dict[str, Any]]] | None = None,
@@ -146,6 +151,12 @@ def create_app(
         cover_cache_dir if cover_cache_dir is not None else DEFAULT_COVER_CACHE_DIR
     )
     _cover_cache_dir.mkdir(parents=True, exist_ok=True)
+
+    # Recording job registry — one per app instance (in-process, not persisted)
+    _recordings_dir = Path(
+        recordings_dir if recordings_dir is not None else DEFAULT_RECORDINGS_DIR
+    )
+    _rec_registry = RecordingRegistry(_recordings_dir)
 
     app = FastAPI(title="Immersive Reader API", version="0.1.0")
 
@@ -716,27 +727,48 @@ def create_app(
         return Response(content=wav_bytes, media_type="audio/wav")
 
     # ------------------------------------------------------------------
-    # GET /books/{id}/narration/record?start_page=N&end_page=M
-    # Returns a single downloadable WAV file narrating the page range.
-    # Reuses the same extraction pipeline and TTS as live playback so
-    # the audio is identical (including title+pause behavior from Issue #2).
+    # Recording — background job endpoints (issues #40/#41/#43)
+    #
+    #   POST   /books/{id}/narration/record?start_page=N&end_page=M
+    #   GET    /books/{id}/narration/record/{job_id}
+    #   POST   /books/{id}/narration/record/{job_id}/stop
+    #   GET    /books/{id}/narration/record/{job_id}/download
+    #
+    # The worker streams samples directly to an MP3 file on disk so RAM
+    # usage is O(one page) rather than O(whole chapter).  A stopped job
+    # keeps everything synthesised so far (keep-partial).
     # ------------------------------------------------------------------
 
-    @app.get("/books/{book_id}/narration/record")
-    def narration_record(
+    def _rec_progress_response(job: "object") -> RecordProgressResponse:
+        """Build a RecordProgressResponse from a RecordJob (avoids circular import)."""
+        from .recording import RecordJob as _RecordJob  # already imported at module level
+
+        assert isinstance(job, _RecordJob)
+        return RecordProgressResponse(
+            job_id=job.job_id,
+            status=job.status,
+            pages_done=job.pages_done,
+            total_pages=job.total_pages,
+            percent=job.percent,
+            error=job.error,
+            download_ready=job.download_ready,
+        )
+
+    @app.post(
+        "/books/{book_id}/narration/record",
+        response_model=RecordStartResponse,
+        status_code=202,
+    )
+    def narration_record_start(
         book_id: int,
         start_page: int = Query(..., ge=0, description="0-based start page (inclusive)"),
         end_page: int = Query(..., ge=0, description="0-based end page (inclusive)"),
         db: sqlite3.Connection = Depends(_get_db),
-    ):
-        """Synthesize pages [start_page, end_page] into a single WAV file.
+    ) -> RecordStartResponse:
+        """Start a background recording job for pages [start_page, end_page].
 
-        The result is a concatenation of each page's synthesized audio with
-        a short inter-page silence, returned as a downloadable WAV attachment.
-        Uses the same narration text pipeline and TTS as live streaming
-        playback (including heading/pause behavior from Issue #2).
-
-        Limits: end_page >= start_page; valid page bounds enforced.
+        Returns immediately with a job_id.  Poll the progress endpoint to track
+        completion.  start_page and end_page are 0-based inclusive.
         """
         pdf_path, page_count = _get_book_path_and_count(book_id, db)
         _validate_page(start_page, page_count)
@@ -747,41 +779,89 @@ def create_app(
                 detail=f"end_page ({end_page}) must be >= start_page ({start_page})",
             )
 
-        import soundfile as _sf  # already in requirements; import lazily for test speed
+        def _synthesize_page(text: str) -> bytes:
+            return _tts.synthesize(text)
 
-        # Silence between pages: 0.5 s at 24 kHz
-        _PAGE_SILENCE_SAMPLES = 12000
-        _PAGE_SILENCE = np.zeros(_PAGE_SILENCE_SAMPLES, dtype=np.float32)
+        job = _rec_registry.start_job(
+            book_id=book_id,
+            start_page=start_page,
+            end_page=end_page,
+            pdf_path=pdf_path,
+            synthesize_page=_synthesize_page,
+        )
+        return RecordStartResponse(job_id=job.job_id, total_pages=job.total_pages)
 
-        sample_arrays: list[np.ndarray] = []
-        for pg_idx in range(start_page, end_page + 1):
-            text = extract_narration_text(pdf_path, pg_idx, pg_idx)
-            if not text.strip():
-                continue  # skip empty pages silently
-            wav_bytes = _tts.synthesize(text)
-            samples, _sr = _sf.read(io.BytesIO(wav_bytes), dtype="float32")
-            sample_arrays.append(samples)
-            if pg_idx < end_page:
-                sample_arrays.append(_PAGE_SILENCE)
+    @app.get(
+        "/books/{book_id}/narration/record/{job_id}",
+        response_model=RecordProgressResponse,
+    )
+    def narration_record_progress(
+        book_id: int,
+        job_id: str,
+    ) -> RecordProgressResponse:
+        """Return the current progress of a recording job.
 
-        if not sample_arrays:
+        Status values: "running", "done", "stopped", "error".
+        download_ready is True when the file is finalised (done or stopped).
+        """
+        job = _rec_registry.get_job(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Recording job not found")
+        return _rec_progress_response(job)
+
+    @app.post(
+        "/books/{book_id}/narration/record/{job_id}/stop",
+        response_model=RecordProgressResponse,
+    )
+    def narration_record_stop(
+        book_id: int,
+        job_id: str,
+    ) -> RecordProgressResponse:
+        """Signal the recording worker to stop after the current page.
+
+        The partial file is finalised and remains downloadable (keep-partial).
+        Idempotent: stopping an already-finished job is harmless.
+        """
+        job = _rec_registry.stop_job(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Recording job not found")
+        return _rec_progress_response(job)
+
+    @app.get("/books/{book_id}/narration/record/{job_id}/download")
+    def narration_record_download(
+        book_id: int,
+        job_id: str,
+    ) -> FileResponse:
+        """Serve the finalised recording as a downloadable MP3 attachment.
+
+        Returns 409 if the job is still running (file not yet finalised) and
+        404 if the job_id is unknown.  Uses FastAPI FileResponse so the file
+        is streamed from disk — NOT loaded into RAM.
+        """
+        job = _rec_registry.get_job(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Recording job not found")
+        if not job.download_ready:
             raise HTTPException(
-                status_code=422,
-                detail="No narration text found in the requested page range",
+                status_code=409,
+                detail="Recording is still in progress; wait for status 'done' or 'stopped'",
             )
-
-        combined = np.concatenate(sample_arrays)
-        buf = io.BytesIO()
-        _sf.write(buf, combined, 24000, format="WAV")
-        wav_bytes = buf.getvalue()
-
-        filename = f"narration-book{book_id}-p{start_page + 1}-{end_page + 1}.wav"
-        return Response(
-            content=wav_bytes,
-            media_type="audio/wav",
+        if not job.output_path.exists():
+            raise HTTPException(
+                status_code=404,
+                detail="Recording file not found on disk",
+            )
+        filename = (
+            f"narration-book{job.book_id}"
+            f"-p{job.start_page + 1}-{job.end_page + 1}.mp3"
+        )
+        return FileResponse(
+            path=str(job.output_path),
+            media_type="audio/mpeg",
+            filename=filename,
             headers={
                 "Content-Disposition": f'attachment; filename="{filename}"',
-                "Content-Length": str(len(wav_bytes)),
+                "Content-Length": str(job.output_path.stat().st_size),
             },
         )
 
