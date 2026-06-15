@@ -156,7 +156,7 @@ def create_app(
     _recordings_dir = Path(
         recordings_dir if recordings_dir is not None else DEFAULT_RECORDINGS_DIR
     )
-    _rec_registry = RecordingRegistry(_recordings_dir)
+    _rec_registry = RecordingRegistry(_recordings_dir, audio_cache_dir=_tts._cache_dir)
 
     app = FastAPI(title="Immersive Reader API", version="0.1.0")
 
