@@ -383,7 +383,7 @@ Neither `~/.immersive_reader/recordings/` nor `~/.immersive_reader/audio_cache/`
 - Consider **deleting the server-side recording immediately once the browser finishes downloading it** — the file is already in `~/Downloads`, so the backend copy is redundant. (Needs a "download done" signal, or just rely on the eviction cap.)
 Files: `backend/app/recording.py` (or a small `backend/app/eviction.py`), `backend/app/tts.py` (cache dir is owned there).
 
-## 55. Recording skips code + output blocks (eyes-free mode) — no LLM
+## 55. Skip code + output blocks (live + recording) — no LLM
 `[ ]` bug — **CRITICAL** (replaces the old "detect every special case" framing)
 
 Code and program-output blocks (REPL transcripts, model output, tensor dumps — often grey-background in the PDF) make technical chapters **unlistenable**: read as garbage, cadence bleeds into the surrounding prose, and long numeric/token dumps get spelled out digit-by-digit. Repro: Hands-On Large Language Models (Jay Alammar), ch. 2–3.
