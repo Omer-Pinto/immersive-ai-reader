@@ -4,6 +4,23 @@ Running list of features to add and bugs to fix, captured while actively using t
 
 Status legend: `[ ]` open · `[~]` in progress · `[x]` done
 
+---
+
+## 🔭 OPEN ISSUES — quick index (keep this updated)
+
+> At-a-glance list of everything still open. The **canonical status + full detail live in each issue's own paragraph below**; this index just mirrors it. **Whenever an issue opens or closes, update this list too.**
+
+**🔴 Critical — breaking real use right now**
+- **#55** — Code + output blocks (model output, REPL dumps, tensor dumps) narrated as garbage: wrecks the cadence of the surrounding text and reads ~200 numbers aloud. Makes **code-heavy chapters unlistenable** (e.g. Alammar ch. 2–3). Fix: **skip them with a brief spoken marker, uniformly in live + recording** (no LLM, no modes).
+- **#32** — Narration **seek +/− buttons are broken in real use**: jump to an arbitrary spot (often +20), get stuck, or jump **backwards** (+10 mainly). Root cause is the chunk-stitched `<audio>` playback engine; the real fix is the Web Audio timeline rewrite. *(substantial; absorbs the old seek bugs #6/#24/#26)*
+
+**🟢 Small bugs / improvements**
+- **#47** — Show the app name + icon on the Library page (branding currently only appears once a book is open).
+
+*(retired: **#31** code-via-LLM — folded into #55's skip approach.)*
+
+---
+
 ## Round 1
 
 ## 1. Active page indicator in the contents list
@@ -196,16 +213,12 @@ Non-default themes are mixed: they don't faithfully match the famous schemes the
 
 Adding the book title removed the "Immersive AI Reading Companion" app name — that's the main app name and should stay. Show BOTH the app name and the current book title, laid out nicely. Also there's too much empty space between the Themes button and the search box — fix the header spacing.
 
-## 31. Code narration — own experimental effort (PARKED, isolated)
-`[~]` parked — must live on its OWN branch (e.g. `experiment-code-narration`), NOT mixed into `enhance_reader`/round work
+## 31. Code narration via LLM — RETIRED (superseded by #55)
+`[x]` retired / won't-do — decided NOT to put an LLM in the loop for code narration.
 
-Current state: kokoro TTS reads the real code text verbatim with symbol expansion at 0.72× speed (no comprehension — kokoro is pure TTS, not an LLM).
+Instead, recording will simply **skip code (and output) blocks** with a brief spoken marker — see #55. Reasons the LLM direction was dropped: it breaks the "narrate the author's real text" rule, needs a real model in the loop, and (via OpenAI) the per-block API call count during a recording is hard to bound / costs add up — not worth it for the goal (listen while driving).
 
-Decisions from review:
-- **Promising direction (experimental):** a small **local code-capable LLM** that *explains a code block in English* instead of spelling out syntax. Note: this breaks the project's hard "narrate the author's real text, no paraphrasing" rule — so it must be **code-only and opt-in**, and it needs a real model in the loop (not kokoro). Keep it fully isolated from real fixes.
-- Verbatim tweaks (only if we stay verbatim): expand more symbols (`==`, `->`, `=>`, `:`, `[]`, `_`); keep reading calls intelligibly (`f(a, b=1)`→"f of a, b equals 1"); **do NOT add structure/indentation pauses**; **speed UP** — 0.72× is already annoyingly slow.
-
-Do not start until explicitly requested; when started, branch off master, separate from `enhance_reader`.
+If ever revisited, it'd be an **opt-in, hard-capped, cached** upgrade on top of the skip behavior — but it is **not planned**. Kept here for history.
 
 ## 32. Reliable narration seek via a Web Audio timeline (standalone, deferred)
 `[~]` parked — own branch, own effort (like #31), NOT mixed into round work
@@ -370,24 +383,17 @@ Neither `~/.immersive_reader/recordings/` nor `~/.immersive_reader/audio_cache/`
 - Consider **deleting the server-side recording immediately once the browser finishes downloading it** — the file is already in `~/Downloads`, so the backend copy is redundant. (Needs a "download done" signal, or just rely on the eviction cap.)
 Files: `backend/app/recording.py` (or a small `backend/app/eviction.py`), `backend/app/tts.py` (cache dir is owned there).
 
-## 55. "Other" blocks (model output / REPL dumps / tensors) are narrated horribly — needs drill-down
-`[ ]` bug / needs-drill-down — **CRITICAL**
+## 55. Recording skips code + output blocks (eyes-free mode) — no LLM
+`[ ]` bug — **CRITICAL** (replaces the old "detect every special case" framing)
 
-There's a class of page content that is **none of** {body text, title, code, image/caption}: program OUTPUT / REPL transcripts / generated-text dumps — typically shown on a **grey background** in the PDF. These currently fall through to plain-prose narration and sound terrible: weird sound + weird pace, and it **infects the cadence of the surrounding text** (the odd voice/speed/state appears to bleed into later parts). It also reads **long numeric dumps digit-by-digit**, which is wasteful and pointless.
+Code and program-output blocks (REPL transcripts, model output, tensor dumps — often grey-background in the PDF) make technical chapters **unlistenable**: read as garbage, cadence bleeds into the surrounding prose, and long numeric/token dumps get spelled out digit-by-digit. Repro: Hands-On Large Language Models (Jay Alammar), ch. 2–3.
 
-Repro: Hands-On Large Language Models (Jay Alammar), **pages 62–63 and more** — listen to how the grey-background output is read.
+**Decision (the simple, bounded fix):**
+- **SKIP code + output blocks**, emitting a brief spoken marker so you know something was there (e.g. "Code." / "Output."). Long numeric/token sequences are never spelled out.
+- Apply this **uniformly in BOTH live narration and recording** — no modes. Reading 200+ numbers aloud is useless eyes-on or eyes-off, so live == recording here (this **keeps** the Round-2 "identical" rule; an earlier eyes-on/eyes-free split was dropped as pointless). A mode distinction would only matter if the retired LLM-summary idea (#31) ever returns.
+- **No LLM, no API calls, no per-page cost.**
+- Still must **fix the cadence bleed** so a skipped/markered block doesn't corrupt the following prose.
 
-Example of the kind of block that must NOT be read verbatim (a tensor dump — ~200 numbers):
-```
-tensor([[ 1, 14350, 385, 4876, 27746, 5281, 304, 19235, 363, 278,
-25305, 293, 16423, 292, 286, 728, 481, 29889, 12027, 7420,
-920, 372, 9559, 29889, 32001, 3323, 622, 29901, 1619, 317,
-3742, 406, 6225, 11763, 363, 278, 19906, 292, 341, 728,
-481, 13, 13, 29928, 799]], device='cuda:0')
-```
+Files: `backend/app/extraction.py` (classify blocks + the skip), `backend/app/tts.py` (markers / cadence).
 
-Needs its own investigation (drill-down), open questions:
-- **Detect** these "output" blocks during extraction (grey-background fill in the PDF? monospaced + non-prose? bracket/number density heuristic?).
-- **Decide handling**: skip entirely, OR read a short placeholder (e.g. "Model output."), OR read only the first line / a truncated form. Long numeric/token sequences should be collapsed, never spelled out.
-- **Fix the bleed**: ensure whatever voice/speed/state these blocks use cannot leak into the cadence of following body text.
-Files: `backend/app/extraction.py` (block classification), `backend/app/tts.py` (handling/voice/speed). Must apply equally to live narration AND recording (global rule from Round 2).
+> Note: separate from this — plain **prose** still has TTS pronunciation bugs ("words read shitty"); that's a normalization issue (NOT an LLM job, prose stays verbatim) and needs concrete example phrases to fix. Not tracked here yet.
