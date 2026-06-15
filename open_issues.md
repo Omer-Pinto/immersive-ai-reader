@@ -381,3 +381,25 @@ Neither `~/.immersive_reader/recordings/` nor `~/.immersive_reader/audio_cache/`
 - **recordings**: delete oldest finished (non-active) recordings until the dir is ≤ **100 MB**. Never delete the currently-active job's file.
 - Consider **deleting the server-side recording immediately once the browser finishes downloading it** — the file is already in `~/Downloads`, so the backend copy is redundant. (Needs a "download done" signal, or just rely on the eviction cap.)
 Files: `backend/app/recording.py` (or a small `backend/app/eviction.py`), `backend/app/tts.py` (cache dir is owned there).
+
+## 55. "Other" blocks (model output / REPL dumps / tensors) are narrated horribly — needs drill-down
+`[ ]` bug / needs-drill-down — **CRITICAL**
+
+There's a class of page content that is **none of** {body text, title, code, image/caption}: program OUTPUT / REPL transcripts / generated-text dumps — typically shown on a **grey background** in the PDF. These currently fall through to plain-prose narration and sound terrible: weird sound + weird pace, and it **infects the cadence of the surrounding text** (the odd voice/speed/state appears to bleed into later parts). It also reads **long numeric dumps digit-by-digit**, which is wasteful and pointless.
+
+Repro: Hands-On Large Language Models (Jay Alammar), **pages 62–63 and more** — listen to how the grey-background output is read.
+
+Example of the kind of block that must NOT be read verbatim (a tensor dump — ~200 numbers):
+```
+tensor([[ 1, 14350, 385, 4876, 27746, 5281, 304, 19235, 363, 278,
+25305, 293, 16423, 292, 286, 728, 481, 29889, 12027, 7420,
+920, 372, 9559, 29889, 32001, 3323, 622, 29901, 1619, 317,
+3742, 406, 6225, 11763, 363, 278, 19906, 292, 341, 728,
+481, 13, 13, 29928, 799]], device='cuda:0')
+```
+
+Needs its own investigation (drill-down), open questions:
+- **Detect** these "output" blocks during extraction (grey-background fill in the PDF? monospaced + non-prose? bracket/number density heuristic?).
+- **Decide handling**: skip entirely, OR read a short placeholder (e.g. "Model output."), OR read only the first line / a truncated form. Long numeric/token sequences should be collapsed, never spelled out.
+- **Fix the bleed**: ensure whatever voice/speed/state these blocks use cannot leak into the cadence of following body text.
+Files: `backend/app/extraction.py` (block classification), `backend/app/tts.py` (handling/voice/speed). Must apply equally to live narration AND recording (global rule from Round 2).
