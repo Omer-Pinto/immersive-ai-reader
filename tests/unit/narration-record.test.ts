@@ -160,10 +160,11 @@ async function runRecordFlow(
       fakeAppendChild(a);
       a.click();
       a.remove();
-      state.statusText =
-        jobStatus === "stopped"
-          ? `Downloaded partial recording (stopped at page ${pagesDone}/${totalPages}).`
-          : `Downloaded recording for pages ${from}–${to}.`;
+      if (jobStatus === "stopped") {
+        state.statusText = `Partial save — pages up to ${pagesDone}.`;
+      } else {
+        state.statusText = `✓ Saved pages ${from}–${to}`;
+      }
     } else {
       state.statusText =
         jobStatus === "stopped"
@@ -223,8 +224,8 @@ describe("narration-panel record flow — controls lock on start", () => {
 
     const state = await runRecordFlow(BOOK_ID, 1, 5);
 
-    // After "done" tick, the status shows the download message.
-    expect(state.statusText).toBe("Downloaded recording for pages 1–5.");
+    // After "done" tick, the status shows the short success message.
+    expect(state.statusText).toBe("✓ Saved pages 1–5");
 
     // Verify getRecordProgress was called 3 times (running, running, done).
     // Calls: [0] = POST start, [1..3] = GET progress polls
@@ -320,7 +321,7 @@ describe("narration-panel record flow — Stop button", () => {
     expect(state.downloadAnchors[0]?.href).toBe(
       `/api/books/${BOOK_ID}/narration/record/${JOB_ID}/download`
     );
-    expect(state.statusText).toBe("Downloaded partial recording (stopped at page 1/5).");
+    expect(state.statusText).toBe("Partial save — pages up to 1.");
 
     // Controls must be unlocked.
     expect(state.locked).toBe(false);

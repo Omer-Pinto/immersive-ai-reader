@@ -27,6 +27,11 @@ from typing import Callable
 import numpy as np
 import soundfile as sf
 
+from .eviction import (
+    AUDIO_CACHE_MAX_BYTES,
+    RECORDINGS_MAX_BYTES,
+    start_eviction_background,
+)
 from .extraction import extract_narration_text
 
 logger = logging.getLogger(__name__)
@@ -94,12 +99,50 @@ class RecordingRegistry:
     ----------
     recordings_dir:
         Directory where output MP3 files are written (created on first use).
+    audio_cache_dir:
+        Path to the TTS chunk WAV cache directory.  When provided, background
+        eviction is triggered on each new job start so neither directory grows
+        without bound.  When *None*, eviction of the audio cache is skipped
+        (but recordings eviction still runs).
+    audio_cache_max_bytes:
+        Cap for the audio cache eviction in bytes.  Defaults to the module-
+        level ``AUDIO_CACHE_MAX_BYTES`` constant (1 GB, overridable via env).
+    recordings_max_bytes:
+        Cap for the recordings eviction in bytes.  Defaults to the module-
+        level ``RECORDINGS_MAX_BYTES`` constant (100 MB, overridable via env).
     """
 
-    def __init__(self, recordings_dir: Path) -> None:
+    def __init__(
+        self,
+        recordings_dir: Path,
+        audio_cache_dir: Path | None = None,
+        audio_cache_max_bytes: int = AUDIO_CACHE_MAX_BYTES,
+        recordings_max_bytes: int = RECORDINGS_MAX_BYTES,
+    ) -> None:
         self._recordings_dir = recordings_dir
+        self._audio_cache_dir = audio_cache_dir
+        self._audio_cache_max_bytes = audio_cache_max_bytes
+        self._recordings_max_bytes = recordings_max_bytes
         self._jobs: dict[str, RecordJob] = {}
         self._lock = threading.Lock()
+
+    # ------------------------------------------------------------------
+    # Internal helpers
+    # ------------------------------------------------------------------
+
+    def _active_output_paths(self) -> frozenset[str]:
+        """Return absolute path strings of all currently-running jobs' output files.
+
+        Called under the registry lock so the snapshot is consistent.  Passed
+        as *protect* to ``evict_dir`` so an in-flight job's MP3 is never
+        deleted by background eviction.
+        """
+        with self._lock:
+            return frozenset(
+                str(job.output_path)
+                for job in self._jobs.values()
+                if job.status == "running"
+            )
 
     # ------------------------------------------------------------------
     # Public API
@@ -147,6 +190,20 @@ class RecordingRegistry:
         )
         with self._lock:
             self._jobs[job_id] = job
+
+        # Kick off background eviction so neither the recordings directory nor
+        # the audio cache grows without bound.  The new job's output path is
+        # already in the registry (status="running") so _active_output_paths()
+        # will include it and evict_dir will protect it from deletion.
+        _audio_cache = self._audio_cache_dir
+        _protect = self._active_output_paths()
+        start_eviction_background(
+            audio_cache_dir=_audio_cache if _audio_cache is not None else Path("/dev/null"),
+            recordings_dir=self._recordings_dir,
+            protect=_protect,
+            audio_cache_max_bytes=self._audio_cache_max_bytes,
+            recordings_max_bytes=self._recordings_max_bytes,
+        )
 
         t = threading.Thread(
             target=self._worker,

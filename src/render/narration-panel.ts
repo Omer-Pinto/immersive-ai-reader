@@ -172,12 +172,24 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     updateControls();
   }
 
+  /** Set status text; clears success styling unless `success` is true. */
+  function setStatusText(text: string, success = false): void {
+    if (success) {
+      statusEl.classList.add("narrate-status--success");
+    } else {
+      statusEl.classList.remove("narrate-status--success");
+    }
+    statusEl.textContent = text;
+  }
+
   function updateControls(): void {
     const active = status !== "idle"; // a narration session is running
     const playing = status === "playing";
     const isActive = status === "generating" || status === "playing" || status === "paused";
+    // While a record job is running, Play is disabled (#52 mutual exclusion).
+    const recordRunning = recordJobId !== null;
     playBtn.textContent = playing ? "⏸ Pause" : "▶ Play";
-    playBtn.disabled = bookId === null;
+    playBtn.disabled = bookId === null || recordRunning;
     stopBtn.disabled = !active;
     prevBtn.disabled = !active || narratingPage <= 0;
     nextBtn.disabled = !active || narratingPage >= pageCount - 1;
@@ -186,11 +198,11 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     // Show/hide the inline listen controls cluster
     whenPlaying.hidden = !isActive;
 
-    if (status === "generating") statusEl.textContent = `Generating page ${narratingPage + 1}…`;
-    else if (status === "playing") statusEl.textContent = `Reading page ${narratingPage + 1}`;
-    else if (status === "paused") statusEl.textContent = `Paused — page ${narratingPage + 1}`;
-    else if (status === "error") statusEl.textContent = "Narration error.";
-    else statusEl.textContent = bookId === null ? "Open a book to listen." : "";
+    if (status === "generating") setStatusText(`Generating page ${narratingPage + 1}…`);
+    else if (status === "playing") setStatusText(`Reading page ${narratingPage + 1}`);
+    else if (status === "paused") setStatusText(`Paused — page ${narratingPage + 1}`);
+    else if (status === "error") setStatusText("Narration error.");
+    else setStatusText(bookId === null ? "Open a book to listen." : "");
 
     updateRecordControls(recordJobId !== null);
   }
@@ -203,33 +215,58 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
 
   function updateRecordControls(locked = false): void {
     const disabled = bookId === null;
+    // While narration is playing/generating/paused, record controls are locked too (#52).
+    const playLocked = status === "playing" || status === "generating" || status === "paused";
+    const effectiveLocked = locked || playLocked;
     // While a job is running (locked=true): disable trigger + scope + inputs + submit.
-    recordBtn.disabled = disabled || locked;
-    recordScopeSel.disabled = disabled || locked;
+    recordBtn.disabled = disabled || effectiveLocked;
+    recordScopeSel.disabled = disabled || effectiveLocked;
     const isRange = recordScopeSel.value === "range";
-    recordFromEl.disabled = disabled || locked || !isRange;
-    recordToEl.disabled = disabled || locked || !isRange;
+    recordFromEl.disabled = disabled || effectiveLocked || !isRange;
+    recordToEl.disabled = disabled || effectiveLocked || !isRange;
     recordStopBtn.hidden = !locked;
     recordStopBtn.disabled = !locked;
     // The trigger button itself is also locked while recording.
     const recordTriggerEl = bar.querySelector<HTMLButtonElement>("#narrate-record-trigger");
-    if (recordTriggerEl) recordTriggerEl.disabled = locked;
+    if (recordTriggerEl) recordTriggerEl.disabled = effectiveLocked;
     if (bookId !== null && pageCount > 0) {
       recordFromEl.max = String(pageCount);
       recordToEl.max = String(pageCount);
-      // Default to the live current page (updated via onPageChange on every nav).
-      if (!recordFromEl.dataset["userSet"]) recordFromEl.value = String(currentReaderPage);
-      if (!recordToEl.dataset["userSet"]) recordToEl.value = String(currentReaderPage);
+      if (isRange) {
+        // Range scope: auto-default only if user hasn't manually set the input.
+        if (!recordFromEl.dataset["userSet"]) recordFromEl.value = String(currentReaderPage);
+        if (!recordToEl.dataset["userSet"]) recordToEl.value = String(currentReaderPage);
+      } else {
+        // Chapter-based scopes: always derive BOTH bounds from the chapter span.
+        // User overrides do not apply here — the scope itself defines the range.
+        const ch = chapterForPage(chapters, currentReaderPage);
+        if (ch) {
+          if (recordScopeSel.value === "entire-chapter") {
+            recordFromEl.value = String(ch.startPage);
+            recordToEl.value = String(ch.endPage);
+          } else {
+            // rest-of-chapter
+            recordFromEl.value = String(currentReaderPage);
+            recordToEl.value = String(ch.endPage);
+          }
+        } else {
+          // No chapter found — fall back to current page only.
+          recordFromEl.value = String(currentReaderPage);
+          recordToEl.value = String(currentReaderPage);
+        }
+      }
     }
   }
 
   function lockRecordControls(): void {
     updateRecordControls(true);
+    playBtn.disabled = true;             // #52: lock Play while recording
     recordBtn.classList.add("recording");
   }
 
   function unlockRecordControls(): void {
     updateRecordControls(false);
+    playBtn.disabled = bookId === null;  // #52: re-enable Play when recording ends
     recordBtn.classList.remove("recording");
     recordJobId = null;
   }
@@ -277,7 +314,7 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     if (!range) return;
     const { from, to } = range;
     if (from > to) {
-      statusEl.textContent = "Record: start page must be <= end page.";
+      setStatusText("Record: start page must be <= end page.");
       return;
     }
 
@@ -286,7 +323,7 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
 
     // Lock controls immediately so the user can't double-trigger.
     lockRecordControls();
-    statusEl.textContent = `Starting recording for pages ${from}–${to}…`;
+    setStatusText(`Starting recording for pages ${from}–${to}…`);
 
     const currentBookId = bookId;
 
@@ -297,7 +334,7 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
       jobId = result.jobId;
       recordJobId = jobId;
     } catch (err: unknown) {
-      statusEl.textContent = `Record failed: ${err instanceof Error ? err.message : String(err)}`;
+      setStatusText(`Record failed: ${err instanceof Error ? err.message : String(err)}`);
       unlockRecordControls();
       return;
     }
@@ -322,7 +359,7 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
         const { status: jobStatus, pagesDone, totalPages, percent, error, downloadReady } = progress;
 
         if (jobStatus === "running") {
-          statusEl.textContent = `Recording page ${pagesDone}/${totalPages} (${Math.round(percent)}%)…`;
+          setStatusText(`Recording page ${pagesDone}/${totalPages} (${Math.round(percent)}%)…`);
           return;
         }
 
@@ -330,7 +367,7 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
         clearRecordPoll();
 
         if (jobStatus === "error") {
-          statusEl.textContent = `Record failed: ${error ?? "unknown error"}`;
+          setStatusText(`Record failed: ${error ?? "unknown error"}`);
           unlockRecordControls();
           return;
         }
@@ -343,15 +380,17 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
           document.body.appendChild(a);
           a.click();
           a.remove();
-          statusEl.textContent =
-            jobStatus === "stopped"
-              ? `Downloaded partial recording (stopped at page ${pagesDone}/${totalPages}).`
-              : `Downloaded recording for pages ${from}–${to}.`;
+          if (jobStatus === "stopped") {
+            setStatusText(`Partial save — pages up to ${pagesDone}.`);
+          } else {
+            setStatusText(`✓ Saved pages ${from}–${to}`, true);
+          }
         } else {
-          statusEl.textContent =
+          setStatusText(
             jobStatus === "stopped"
               ? `Recording stopped (no audio ready yet).`
-              : `Recording done but file not available.`;
+              : `Recording done but file not available.`
+          );
         }
         unlockRecordControls();
       })();
@@ -362,7 +401,7 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     const jobId = recordJobId;
     if (jobId === null || bookId === null) return;
     const currentBookId = bookId;
-    statusEl.textContent = "Stopping recording…";
+    setStatusText("Stopping recording…");
     stopRecording(currentBookId, jobId).catch(() => {
       // Ignore stop errors; the poll loop will pick up the final state.
     });
@@ -511,7 +550,7 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
   function finish(): void {
     setStatus("idle");
     view?.clearNarrating();
-    statusEl.textContent = "Finished narrating.";
+    setStatusText("Finished narrating.");
   }
 
   // ------------------------------------------------------------------
@@ -600,7 +639,7 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     audio.load();
     setStatus("idle");
     view?.clearNarrating();
-    statusEl.textContent = message;
+    setStatusText(message);
   }
 
   prevBtn.addEventListener("click", () => {
@@ -1009,16 +1048,20 @@ function injectStyles(): void {
       white-space: nowrap;
     }
 
-    /* ---- Status span: inline, truncating ---- */
+    /* ---- Status span: wraps to full text, never truncates ---- */
     .narrate-status {
       font-size: 0.78rem;
       color: var(--accent);
-      max-width: 12rem;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
       flex-shrink: 1;
       min-width: 0;
+      white-space: normal;
+      word-break: break-word;
+    }
+
+    /* ---- Success state: green text ---- */
+    .narrate-status--success {
+      color: #22a94a;
+      font-weight: 600;
     }
 
     /* ---- Time displays ---- */
