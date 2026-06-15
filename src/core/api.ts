@@ -147,21 +147,60 @@ export async function getSections(bookId: number): Promise<Section[]> {
 }
 
 // ------------------------------------------------------------------
-// Recording
+// Recording (async job API)
 // ------------------------------------------------------------------
 
+/** Response from POST /books/{bookId}/narration/record */
+export interface StartRecordingResult {
+  jobId: string;
+  totalPages: number;
+}
+
+/** Response from GET /books/{bookId}/narration/record/{jobId} */
+export interface RecordProgress {
+  status: "running" | "done" | "stopped" | "error";
+  pagesDone: number;
+  totalPages: number;
+  percent: number;
+  error: string | null;
+  downloadReady: boolean;
+}
+
 /**
- * Synthesize pages [startPage, endPage] (0-based, inclusive) into one WAV file
- * and return it as a Blob for download. Reuses the same TTS pipeline as live
- * playback (including heading+pause behavior). May take several seconds for
- * longer ranges.
+ * Start a background recording job for pages [startPage, endPage] (0-based, inclusive).
+ * Returns the job id and total page count.
+ * Throws on 422 (bad range) or other non-2xx responses.
  */
-export async function recordNarration(
+export async function startRecording(
   bookId: number,
   startPage: number,
   endPage: number,
-): Promise<Blob> {
+): Promise<StartRecordingResult> {
   const url = `${BASE}/books/${bookId}/narration/record?start_page=${startPage}&end_page=${endPage}`;
+  const res = await fetch(url, { method: "POST" });
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      const body = (await res.json()) as { detail?: string };
+      if (body.detail) detail = body.detail;
+    } catch {
+      /* ignore */
+    }
+    throw new Error(`${res.status}: ${detail}`);
+  }
+  const body = (await res.json()) as { job_id: string; total_pages: number };
+  return { jobId: body.job_id, totalPages: body.total_pages };
+}
+
+/**
+ * Poll the progress of a recording job.
+ * Returns status, pages done, percent complete, and whether the download is ready.
+ */
+export async function getRecordProgress(
+  bookId: number,
+  jobId: string,
+): Promise<RecordProgress> {
+  const url = `${BASE}/books/${bookId}/narration/record/${jobId}`;
   const res = await fetch(url);
   if (!res.ok) {
     let detail = res.statusText;
@@ -173,5 +212,49 @@ export async function recordNarration(
     }
     throw new Error(`${res.status}: ${detail}`);
   }
-  return res.blob();
+  const body = (await res.json()) as {
+    job_id: string;
+    status: "running" | "done" | "stopped" | "error";
+    pages_done: number;
+    total_pages: number;
+    percent: number;
+    error: string | null;
+    download_ready: boolean;
+  };
+  return {
+    status: body.status,
+    pagesDone: body.pages_done,
+    totalPages: body.total_pages,
+    percent: body.percent,
+    error: body.error,
+    downloadReady: body.download_ready,
+  };
+}
+
+/**
+ * Stop a running recording job. The job keeps whatever was already synthesized.
+ * Resolves when the stop request is accepted (the job may still be finalizing).
+ */
+export async function stopRecording(bookId: number, jobId: string): Promise<void> {
+  const url = `${BASE}/books/${bookId}/narration/record/${jobId}/stop`;
+  const res = await fetch(url, { method: "POST" });
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      const body = (await res.json()) as { detail?: string };
+      if (body.detail) detail = body.detail;
+    } catch {
+      /* ignore */
+    }
+    throw new Error(`${res.status}: ${detail}`);
+  }
+}
+
+/**
+ * Returns the absolute URL for downloading the completed recording.
+ * Use as an anchor href — let the browser stream it directly from the server.
+ * Do NOT fetch this as a Blob.
+ */
+export function recordDownloadUrl(bookId: number, jobId: string): string {
+  return `${BASE}/books/${bookId}/narration/record/${jobId}/download`;
 }
