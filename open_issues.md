@@ -8,15 +8,9 @@ Status legend: `[ ]` open · `[~]` in progress · `[x]` done
 
 ## 🔭 OPEN ISSUES — quick index (keep this updated)
 
-> At-a-glance list of everything still open. The **canonical status + full detail live in each issue's own paragraph below**; this index just mirrors it. **Whenever an issue opens or closes, update this list too.**
+**Open:** **#32** — narration playback rewrite (single continuous-audio timeline): reliable seek, gapless page-turn, cross-page sentence, highlight sync. Details in #32 below.
 
-**🔴 Main next-session target**
-- **#32** — Narration playback rewrite to a **single continuous-audio timeline**. Now the UMBRELLA for all narration-playback continuity. Its success criteria absorb the features built this session that had to be **dropped** because they broke the current chunk-stitched `<audio>` engine: reliable +/− seek, gapless page-turn (no halt), a sentence spanning two pages read as ONE unit, and the page-highlight/Follow staying in sync with the audio (no jumping ahead). Full criteria in #32 below.
-
-**🟢 Smaller — needs concrete examples**
-- **#56** — Narration prose-text quality: TTS pronunciation gaps ("words read shitty") + two separate prose sentences sometimes narrated as one run-on. Needs example phrases / page locations to fix precisely.
-
-*(Done & merged to `master` this session (2026-06-19): **#47** Library branding, **#55** skip code/output + token-soup blocks. Retired: **#31** code-via-LLM.)*
+*(This session merged to `master`: #47, #55.)*
 
 ---
 
@@ -38,12 +32,12 @@ Follow-up refinements raised during testing → see **#10** (say "Title" before 
 Enhancements requested during testing → see **#8** (default to current page; chapter modes).
 
 ## 4. Seek controls during playback are hard to use
-`[x]` superseded — relative-seek work tracked under #6/#24/#26, now folded into the #32 rewrite.
+`[~]` partially done — buttons added but buggy → reopened as **#6**
 
 The −20/−10/−5/+5/+10/+20s buttons were added (existing controls preserved), but they don't behave correctly. See **#6**.
 
 ## 5. Multi-page text selection looks and feels bad
-`[x]` done — resolved via #7 (smooth selection + correct multi-page attribution).
+`[~]` improved but not resolved → remaining issues tracked as **#7**
 
 The page-flooding is fixed (selection no longer paints whole pages/gutters/footers). Remaining problems → see **#7**.
 
@@ -54,7 +48,7 @@ The page-flooding is fixed (selection no longer paints whole pages/gutters/foote
 > **Global rule:** anything added to narration must apply equally to recording. There should be **no audible difference** between live in-app narration and a recording of the same pages — they are used interchangeably.
 
 ## 6. Relative seek buttons are broken
-`[x]` superseded — seek reliability folded into the #32 playback rewrite (see #24/#26/#32).
+`[!]` REOPENED — first attempt did not work; still stuck (see #16)
 
 - Clicking a button jumps to an arbitrary position regardless of the number of seconds on the button.
 - Pressing the same button several times in a row is ignored from the 2nd press onward — e.g. clicking +10 twice leaves you on the same second.
@@ -68,7 +62,7 @@ Expected: each click moves exactly ±N seconds from the current position, every 
 - When the selection spans multiple pages, the "picked" status still reports "picked X on page Y" using only the **first** page Y. It should reflect the true span (e.g. multiple pages / a page range), not just the first page.
 
 ## 8. Recording: smarter page selection
-`[x]` done — fixed per #16 (record range defaults to current page; "Entire/Rest of chapter" scopes work).
+`[!]` REOPENED — first attempt did not work (see #16)
 
 1. The page range suggested for recording should default to the **current page**, not page 1.
 2. Add recording scope options beyond an explicit range:
@@ -183,7 +177,7 @@ Consider adding fuzzy matching to search (there are libraries for this, e.g. Fus
 ## Round 5 — testing feedback on `enhance_reader` (2026-06-13)
 
 ## 26. Seek buttons STILL broken (4th/5th attempt)
-`[x]` closed — reverted to a best-effort baseline; the real seek fix is folded into #32.
+`[~]` REVERTED to simple baseline — proper fix deferred to #32.
 
 Five incremental attempts to make seeking reliable across the streamed per-chunk audio all failed in real use (repeats / stops during playback). Per decision: kept the +/- buttons wired to a basic best-effort relativeSeek, deleted all the cross-chunk spaghetti, and deferred the real fix to the Web Audio rewrite (#32). The buttons work for simple cases; precise cross-chunk seeking awaits #32.
 
@@ -193,7 +187,7 @@ Real symptoms during playback:
 The bug is in the actual chunked-audio playback after a seek (continuity / chunk-advance), NOT the displayed position. Must verify by monitoring real audio over time after a seek — does it play continuously forward from the target without repeating or stopping?
 
 ## 27. Fuzzy search doesn't work — constant results
-`[x]` wontfix — fuzzy search removed entirely; search is back to exact-only (fuse.js dependency dropped). Can revisit later if wanted.
+`[~]` REVERTED / REMOVED — fuzzy search removed entirely; search is back to exact-only (fuse.js dependency dropped). Can revisit later if wanted.
 
 Fuzzy search returns the same constant results regardless of the query. Either fix it properly (and document how to use it with examples) or remove it entirely.
 
@@ -219,23 +213,14 @@ Instead, recording will simply **skip code (and output) blocks** with a brief sp
 
 If ever revisited, it'd be an **opt-in, hard-capped, cached** upgrade on top of the skip behavior — but it is **not planned**. Kept here for history.
 
-## 32. Single continuous-narration playback engine (Web Audio timeline) — MAIN NEXT TARGET
-`[~]` parked — the big, isolated rewrite; own branch off master. **This is now the UMBRELLA for ALL narration-playback continuity.**
+## 32. Single continuous-narration playback engine (Web Audio timeline)
+`[~]` parked — big isolated rewrite; own branch off master. Umbrella for all narration-playback continuity.
 
-**Why:** narration currently plays a page as MANY separate per-chunk `<audio>` files stitched together in JS. Every attempt to improve continuity on top of this engine has broken in real use — seek (5+ failed attempts), and this session's gapless page-turn / cross-page sentence / highlight-sync, which **regressed page navigation badly** (e.g. open page 77, press play → it read page 66; 77 never read). The engine itself is the problem — stop patching it.
+A page plays as many per-chunk `<audio>` files stitched in JS; every continuity fix on top of it breaks (seek failed 5×; this session's cross-page patches regressed page nav — open p77 → played p66). Fix: drive playback through the **Web Audio API** — decode each chunk (`decodeAudioData`, no backend change) onto ONE timeline we own; the playhead clock makes everything exact. (One-file-per-page is out: ~2-min start latency. MediaSource is out: no raw-WAV MSE.)
 
-**Approach:** keep the fast chunk-by-chunk START, but drive playback through the **Web Audio API** — decode each chunk (`decodeAudioData` on the TTS WAV; **no backend change**) into an AudioBuffer placed on ONE continuous timeline we own. We hold the playhead clock, so everything below becomes exact instead of race-prone. (MediaSource is out — browsers don't accept raw WAV via MSE. Playing a page as one file is also out — it forces a ~2-min wait before audio starts; chunking exists for fast start.)
+Success criteria (all): (1) reliable +/− seek across chunks; (2) gapless page-turn; (3) cross-page sentence read as one unit; (4) highlight/Follow tracks where the audio actually is (never jumps ahead); (5) pause/resume/speed/manual-nav/end-of-book intact.
 
-**Success criteria — ALL of these (this is why the rewrite exists; they're the features that fell off the old engine this session):**
-1. **Reliable +/− seek** — each click moves exactly ±N seconds from the current position, every time, including across chunk boundaries; no repeats, no stalls. (Original #32; absorbs #6/#24/#26.)
-2. **Gapless page-turn** — narration flows from the last chunk of one page into the next with no audible halt (prefetch the next page's audio before the boundary).
-3. **Cross-page sentence as ONE unit** — a sentence spanning a page boundary is spoken continuously with consistent prosody, not two disconnected halves. (Backend may stitch the boundary sentence; the engine must play it seamlessly.)
-4. **Highlight/Follow stays in sync with the audio** — the green page highlight + Follow-scroll track WHERE THE AUDIO ACTUALLY IS, page by page; it must NEVER jump ahead of (or behind) the spoken words. This is the part that regressed catastrophically when bolted onto the old engine; it falls out naturally when the playhead maps to page positions on one timeline.
-5. **Pause/resume, speed, manual page nav (prev/next + chapter), and end-of-book** all keep working.
-
-**Scope:** a real rewrite of the playback engine in `src/render/narration-panel.ts` (decode/schedule buffers, gapless chunk advance, playhead→page mapping for the highlight, seek, pause/resume, speed). The +/− buttons become trivial native seeks. **Verify by LISTENING to real audio play continuously through several seeks AND page boundaries, while watching the highlight track it** — green tests have repeatedly lied here. Branch off master, isolated; do NOT mix with text-quality work.
-
-> History (2026-06-19, `round9`): criteria 2/3/4 were each built as patches on the OLD chunk-stitched engine. They worked in isolation but broke playback when combined (the page-77→66 regression), so they were reverted and the branches deleted. The approaches are preserved here as the success criteria; do them on the new engine, not as patches.
+Scope: rewrite `src/render/narration-panel.ts`. Verify by LISTENING through seeks + page boundaries (green tests have lied here). Isolated branch off master; don't mix with text work.
 
 ---
 
@@ -404,24 +389,9 @@ Code and program-output blocks (REPL transcripts, model output, tensor dumps —
 
 Files: `backend/app/extraction.py` (classify blocks + the skip), `backend/app/tts.py` (markers / cadence).
 
-> Note: separate from this — plain **prose** still has TTS pronunciation bugs ("words read shitty"); now tracked as **#56**.
-
 ---
 
-## Round 9 — narration text quality + the cross-page detour (2026-06-19)
+## Round 9 — narration text quality (2026-06-19)
 
-> **Shipped to `master`** (assembled cleanly on a fresh `narration2` branch = master + text-only changes; the playback engine was left **exactly as master**):
-> - **#47** Library branding.
-> - **#55** skip code/output + token-soup/token-render blocks → isolated "Code part I won't read." / "Token list I won't read." markers + 1.5s pause.
-> - hyphen-rejoin fix (words split across a line/block no longer read as two) and a non-prose fragment-break fix (labels/token-lists no longer glued into one run-on).
->
-> **Attempted and DROPPED** (built on `round9` as patches over the chunk-stitched playback engine; worked alone but broke playback together — open page 77 → played page 66): gapless page-turn, cross-page sentence-as-one-unit, and highlight-sync. Branches deleted. **Not lost** — folded into **#32**'s success criteria. Lesson re-confirmed (again): do not patch the per-chunk `<audio>` engine; do the single continuous-audio-timeline rewrite (#32).
-
-## 56. Narration prose-text quality — pronunciation + sentence breaks (needs examples)
-`[ ]` text / needs-info
-
-Two PROSE-narration issues (text/normalization, NOT the playback engine):
-1. **Pronunciation gaps** — some ordinary words/phrases are still read wrong ("words read shitty") beyond the #19 normalization already shipped. Fix = extend the normalization rules (NOT an LLM job — prose stays verbatim).
-2. **Run-together prose sentences** — occasionally two SEPARATE prose sentences are narrated as one continuous run-on (no break), losing the listener. (#b this session fixed the non-prose *fragment* run-on — labels/token lists; this remaining case is between real prose sentences.)
-
-**Blocked on the user providing 2–3 concrete examples** (page + the exact text) for each, so the fix is precise and doesn't add spurious pauses to normal multi-line wrapping sentences.
+> Merged to `master` (clean `narration2` branch = master + text-only changes; playback engine left as master): **#47** Library branding; **#55** skip code/output + token-soup blocks (markers + pause); hyphen-rejoin + non-prose fragment-break fixes.
+> Cross-page playback features (gapless page-turn, cross-page sentence, highlight-sync) were attempted as patches on the old `<audio>` engine, broke playback (open p77 → played p66), reverted, and folded into **#32**.
