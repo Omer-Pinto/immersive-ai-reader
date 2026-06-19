@@ -6,18 +6,35 @@ Non-negotiable (from CLAUDE.md):
   - Strip running headers/footers and page-number lines.
   - Rejoin hyphenation (ASCII '-' and Unicode U+2010).
   - Include figure/table caption text in the spoken stream (Issue #9).
-  - Include code blocks in the spoken stream, slowly and with symbol expansion
-    (Issue #18).  Code is tagged __VOICE:code||<expanded> so tts.py synthesizes
-    it at CODE_SPEED (0.72×) using the default voice.
+  - Code/output blocks are SKIPPED with a brief spoken marker (Issue #55).
+    A contiguous run of monospace-font blocks produces exactly one
+    "Code part I won't read." marker in the narration stream so the listener
+    knows something was skipped, followed by a "__CODE_SKIP_PAUSE__" sentinel
+    (≥1.5 s silence) so narration resumes after an audible gap.
+    This applies to both live streaming and recording (same pipeline).
+  - Token-soup blocks (dominated by ultra-short/non-alphabetic tokens or
+    control glyphs) AND adjacent readable token-render fragments (short,
+    no sentence punctuation, looks like tokenizer output) are SKIPPED as one
+    contiguous token-display run with a single "Token list I won't read."
+    marker followed by a "__CODE_SKIP_PAUSE__" sentinel (≥1.5 s silence).
+    The marker is isolated: a sentence break is emitted before it so no
+    preceding kept block can glue into it (Task C / FIX 1 + FIX 2).
+  - Non-prose fragment blocks (labels, list entries, short items with no
+    sentence-ending punctuation) get a trailing period appended so each is
+    read as a complete sentence with correct prosody (Task B).
 
 Implementation:
   - Use PyMuPDF page.get_text('dict') to access font metadata.
   - Code blocks: any text span whose font name starts with a monospace/code
     font prefix (UbuntuMono, CourierNew, Courier, Consolas, Inconsolata,
     LiberationMono, DejaVuSansMono, Menlo, Monaco, etc.).
-    Code blocks are now INCLUDED in narration (Issue #18) rather than skipped.
-    Before tagging they pass through _expand_code_symbols() so operators are
-    named and function calls are spoken naturally.
+    Code blocks and program-output blocks (REPL transcripts, tensor dumps,
+    model output) all use the same monospace font in this book, so the single
+    monospace check handles both (Issue #55 Step-1 finding).
+    A contiguous group emits ONE "Code part I won't read." marker followed by
+    the "__CODE_SKIP_PAUSE__" sentinel (≥1.5 s silence); the code/output text
+    is NOT read aloud.  The _expand_code_symbols() helper is still available
+    for other callers but is no longer used in the extraction pipeline.
   - Running footer/header: blocks using 'MyriadPro-SemiboldCond' at ≤9pt
     (the O'Reilly book style for this PDF).  Generalised: any block where
     ALL spans use a footer/display font AND are at a small size (≤9.5pt).
@@ -26,9 +43,10 @@ Implementation:
   - Footnotes (superscript-sized body text at ≤8pt) are also excluded.
   - Figure/Table captions: italic body font blocks whose first line starts
     with "Figure" or "Table" — now included in narration (Issue #9).
-  - Hyphen-at-end-of-line rejoining: strip the hyphen character (ASCII 0x2D
-    or Unicode U+2010) immediately followed by a newline and merge the two
-    parts of the word.
+  - Hyphen-at-end-of-line rejoining: strip the hyphen character (ASCII 0x2D,
+    Unicode U+2010, U+2011, or U+00AD) at the end of a line and merge the two
+    halves of the word even when an intervening bullet/dash marker line (•, —)
+    separates the halves across a block boundary.
   - Headings/sub-titles: blocks that use the display/heading font at sizes
     above _HEADING_MIN_SIZE are narrated as their own paragraph, preceded by
     the spoken word "Title" so the listener knows a heading is coming (Issue
@@ -54,6 +72,13 @@ import pymupdf
 # Pause sentinels — tts.py maps each to a fixed-length silence WAV.
 _HEADING_PAUSE_SENTINEL = "__HEADING_PAUSE__"   # ~1.1 s gap after a heading
 _CAPTION_PAUSE_SENTINEL = "__CAPTION_PAUSE__"   # ~1.0 s gap around a caption
+_CODE_SKIP_PAUSE_SENTINEL = "__CODE_SKIP_PAUSE__"  # ≥1.5 s gap after skip markers
+
+# Spoken skip markers — emitted once per contiguous run of skipped blocks.
+# Both are followed immediately by _CODE_SKIP_PAUSE_SENTINEL so the listener
+# hears a ≥1.5 s audible gap and the preceding kept block cannot glue in.
+_CODE_SKIP_MARKER = "Code part I won't read."
+_TOKEN_SKIP_MARKER = "Token list I won't read."
 
 # Per-segment voice selection — prefix format: __VOICE:<voice_id>||<prose>
 # tts.py synthesizes these sub-chunks with the indicated kokoro voice.
@@ -314,6 +339,245 @@ def _block_is_caption(block: dict) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# Token-soup / token-render detection (Task C)
+# ---------------------------------------------------------------------------
+
+
+def _block_is_token_soup(block: dict) -> bool:
+    """Return True if a block is "token soup" — un-hearable glyph/token lists.
+
+    Heuristic (Task C — must generalize beyond aas.pdf):
+    A block is classified as token soup when its text is dominated by
+    ultra-short space-separated tokens (length ≤ 2) OR non-alphabetic symbols
+    OR control / non-printable characters, such that no meaningful prose can
+    be read aloud.  Real prose sentences (even ones with numbers, symbols, or
+    acronyms) must NEVER be flagged — thresholds are set conservatively.
+
+    Conditions (ALL must hold to avoid false positives):
+      1. The block contains at least one control/non-printable character
+         (codepoint < 32 or in the Unicode Private-Use or replacement-char
+         range), OR the fraction of "pieces" (whitespace-split tokens) with
+         length ≤ 2 is ≥ _SOUP_SHORT_FRAC AND the fraction of purely
+         non-alphabetic pieces is ≥ _SOUP_NONALPHA_FRAC.
+      2. The block text is SHORT (≤ _SOUP_MAX_CHARS chars of non-whitespace
+         content) — long blocks are almost certainly real prose.
+      3. The block does NOT start with a capital letter followed by a
+         lower-case letter (heuristic: real prose sentences).
+    """
+    if block.get("type") != 0:
+        return False
+
+    lines = block.get("lines", [])
+    if not lines:
+        return False
+
+    raw_text = "\n".join(
+        "".join(span["text"] for span in line.get("spans", []))
+        for line in lines
+    )
+    stripped = raw_text.strip()
+    if not stripped:
+        return False
+
+    # --- Guard: long blocks are almost certainly prose -------------------
+    _SOUP_MAX_CHARS = 120
+    nonws_chars = re.sub(r"\s", "", stripped)
+    if len(nonws_chars) > _SOUP_MAX_CHARS:
+        return False
+
+    # --- Control / non-printable character check -------------------------
+    def _has_control_chars(text: str) -> bool:
+        for ch in text:
+            cp = ord(ch)
+            if cp < 32 and ch not in "\t\n\r":
+                return True
+            if cp == 0xFFFD:
+                return True
+            if 0xE000 <= cp <= 0xF8FF:
+                return True
+        return False
+
+    if _has_control_chars(stripped):
+        return True
+
+    # --- Token-fraction analysis -----------------------------------------
+    pieces = stripped.split()
+    if len(pieces) < 2:
+        return False
+
+    _SOUP_SHORT_FRAC = 0.70
+    _SOUP_NONALPHA_FRAC = 0.60
+
+    short_count = sum(1 for p in pieces if len(p) <= 2)
+    nonalpha_count = sum(1 for p in pieces if not any(c.isalpha() for c in p))
+
+    short_frac = short_count / len(pieces)
+    nonalpha_frac = nonalpha_count / len(pieces)
+
+    # Path 1: Very high short/nonalpha fractions (classic glyph-list).
+    if short_frac >= _SOUP_SHORT_FRAC and nonalpha_frac >= _SOUP_NONALPHA_FRAC:
+        long_pieces = sum(1 for p in pieces if len(p) >= 4 and any(c.isalpha() for c in p))
+        if long_pieces >= 2:
+            return False
+        return True
+
+    # Path 2: Moderate fractions + high absolute symbol count.
+    # Catches mixed code-keyword/symbol blocks.
+    _SOUP_MOD_FRAC = 0.35
+    _SOUP_SYM_COUNT = 3
+    if short_frac >= _SOUP_MOD_FRAC and nonalpha_frac >= _SOUP_MOD_FRAC:
+        pure_symbol_count = sum(1 for p in pieces if not any(c.isalpha() for c in p))
+        if pure_symbol_count >= _SOUP_SYM_COUNT:
+            long_lower_eng = [
+                p for p in pieces
+                if len(p) >= 5
+                and any(c.isalpha() for c in p)
+                and p[0].islower()
+            ]
+            if len(long_lower_eng) < 2:
+                return True
+
+    return False
+
+
+def _block_is_token_render_fragment(block: dict) -> bool:
+    """Return True if a short non-soup block is a readable tokenizer-output fragment.
+
+    These blocks are produced when a PDF renders a tokenizer visualization as
+    formatted text — e.g. "English and CAPITAL IZATION" where "CAPITALIZATION"
+    is split into sub-word tokens with spaces between them.  They contain no
+    control characters (so `_block_is_token_soup` misses them), but they are
+    clearly NOT prose: they are short, lack sentence-terminal punctuation, and
+    carry token-render signals (all-caps split words, subword ``##`` markers,
+    special tokens like ``[CLS]``, or mixed monospace+body fonts).
+
+    This function is used to extend the token-display run detection: a block
+    that immediately precedes or follows a token-soup block AND passes this
+    check is skipped as part of the same run (FIX 2).
+
+    Prose guard (CRITICAL — must NOT skip real sentences):
+    A block is NOT flagged if it has ≥ 3 lowercase English words of ≥ 4 chars.
+    This protects sentences like "Let's print input_ids to see what it holds
+    inside:" which contain an inline code term (mixed mono font) but are
+    grammatically complete prose.  A block that ends with sentence-terminal
+    punctuation (period, ``!``, ``?``) is also protected.
+    """
+    if block.get("type") != 0:
+        return False
+
+    lines = block.get("lines", [])
+    if not lines:
+        return False
+
+    raw_text = "\n".join(
+        "".join(span["text"] for span in line.get("spans", []))
+        for line in lines
+    )
+    stripped = raw_text.strip()
+    if not stripped:
+        return False
+
+    # --- Guard: must be SHORT -------------------------------------------
+    _RENDER_MAX_NONWS = 80
+    nonws = re.sub(r"\s", "", stripped)
+    if len(nonws) > _RENDER_MAX_NONWS:
+        return False
+
+    # --- Guard: must NOT end with sentence-terminal punctuation ----------
+    if re.search(r'[.!?]["\'\)\]\}]*\s*$', stripped):
+        return False
+
+    # --- Prose guard: ≥3 lowercase English words of ≥4 chars → prose ----
+    pieces = stripped.split()
+    long_lower = [
+        p for p in pieces
+        if len(p) >= 4
+        and p[0].islower()
+        and any(c.isalpha() for c in p)
+    ]
+    if len(long_lower) >= 3:
+        return False
+
+    # --- Token-render signals --------------------------------------------
+    _CAPS_SPLIT_RE = re.compile(r'\b[A-Z]{2,}\s+[A-Z]{2,}\b')
+    _SUBWORD_RE = re.compile(r'##\w+')
+    _SPECIAL_TOKEN_RE = re.compile(r'\[[A-Z]+\]')
+
+    spans = [s for line in lines for s in line.get("spans", [])]
+    fonts = {s.get("font", "").lower() for s in spans}
+    has_mono_font = any(
+        "ubuntumono" in f or "couriernew" in f or "courier" in f
+        or "consolas" in f or "inconsolata" in f or "liberationmono" in f
+        or "dejavusans" in f or "menlo" in f or "monaco" in f
+        or "sourcecode" in f or "jetbrains" in f or "firacode" in f
+        or "robotomono" in f or "notomono" in f or "lucidaconsole" in f
+        for f in fonts
+    )
+    has_prose_font = any(
+        "minionpro" in f or "garamond" in f or "palatino" in f
+        or "timesnewroman" in f or "times" in f or "georgia" in f
+        for f in fonts
+    )
+    is_mixed_mono = has_mono_font and has_prose_font
+
+    return (
+        bool(_CAPS_SPLIT_RE.search(stripped))
+        or bool(_SUBWORD_RE.search(stripped))
+        or bool(_SPECIAL_TOKEN_RE.search(stripped))
+        or is_mixed_mono
+    )
+
+
+# ---------------------------------------------------------------------------
+# Non-prose fragment detection (Task B)
+# ---------------------------------------------------------------------------
+
+# Characters that terminate a sentence (including ellipsis and closing
+# quotes/parens that follow a terminator).
+_SENT_PUNCT_RE = re.compile(r'[.!?…]["\'\)\]\}]*\s*$')
+
+
+def _block_ends_sentence(text: str) -> bool:
+    """Return True if *text* already ends with sentence-terminating punctuation.
+
+    We also treat a block as "complete" if its last non-whitespace character
+    is a colon (list intro) or if it ends with a sentinel marker — in both
+    cases we do NOT add a trailing period.
+    """
+    stripped = text.rstrip()
+    if not stripped:
+        return True  # empty block — no action needed
+    return bool(_SENT_PUNCT_RE.search(stripped))
+
+
+def _is_prose_block(block_text: str) -> bool:
+    """Return True if *block_text* looks like real prose (not a short label).
+
+    A block is treated as prose when it contains at least one word of 4+
+    characters that is predominantly alphabetic AND the block has at least
+    10 non-whitespace characters.  Short labels / tokens / code markers
+    (e.g. "— <gh_stars> —", "Tokenized text:", "1 2 . 0 * 5 0") fail.
+
+    The threshold is intentionally permissive: a sentence that wraps lines
+    across multiple blocks (e.g. "One file might •") counts as prose because
+    it contains long alphabetic words.
+    """
+    stripped = block_text.strip()
+    nonws = re.sub(r"\s", "", stripped)
+    if len(nonws) < 10:
+        return False
+    words = stripped.split()
+    if len(words) < 4:
+        return False
+    long_alpha = [
+        w for w in words
+        if len(w.rstrip(".,;:!?\"'")) >= 4
+        and sum(c.isalpha() for c in w) >= 4
+    ]
+    return len(long_alpha) >= 3
+
+
+# ---------------------------------------------------------------------------
 # Heading text cleanup
 # ---------------------------------------------------------------------------
 
@@ -346,26 +610,68 @@ def _normalize_heading_text(text: str) -> str:
 # Hyphenation rejoining
 # ---------------------------------------------------------------------------
 
-# Case 1: ASCII or Unicode hyphen at end of line before a newline
-#   e.g. "adopt-\ning" -> "adopting"
-_HYPHEN_NEWLINE_RE = re.compile(r"[-‐][ \t]*\n[ \t]*")
+# Hyphen characters that signal a line-break word split:
+#   U+002D  ASCII hyphen-minus (most common in plain text)
+#   U+2010  Unicode hyphen (used by some PDF renderers)
+#   U+2011  Non-breaking hyphen
+#   U+00AD  Soft hyphen
+#
+# Robust line-break rejoin (the root cause of the word-split bug):
+#
+# PDF books often produce block text like:
+#
+#   "…chain-of-thought rea‐\n—\n\nsoning."
+#
+# where the hyphenated word is split at a line boundary AND an intervening
+# bullet/dash marker line (•, —, –, ·) appears between the hyphen-line and the
+# continuation.  The two halves land in consecutive blocks (joined with \n\n).
+#
+# The old regex  r"[-‐][ \t]*\n[ \t]*"  only handled the simple case:
+# hyphen immediately followed by a newline.  When the continuation is in the
+# next block and there is a marker-only line in between, the old code would
+# remove the hyphen-newline but leave the marker and the block-separator \n\n,
+# so "rea‐\n—\n\nsoning" became "rea—\n\nsoning" — still split.
+#
+# The new regex handles all such cases in a single pass:
+#   [-‐‑­]  — any of the four hyphen characters
+#   [ \t]*\n               — optional trailing spaces then newline (end of hyphen line)
+#   (?:[ \t]*[•—–·]+[ \t]*\n+)*   — zero or more marker-only lines
+#   [ \t]*                 — optional leading indent of the continuation
+#
+# Mid-line hyphens (e.g. "chain-of-thought") are untouched because they are
+# NOT followed by a newline.
 
-# Case 2: Unicode hyphen (U+2010) directly between word characters (no newline)
-#   PyMuPDF sometimes concatenates spans such that the line-break is already
-#   removed, leaving e.g. "adopt‐ing".  Strip the soft-hyphen between letters.
+_HYPHEN_NEWLINE_RE = re.compile(
+    r"[-‐‑­][ \t]*\n"    # hyphen + optional spaces + newline
+    r"(?:[ \t]*[•—–·]+[ \t]*\n+)*"      # skip zero or more marker-only lines
+    r"[ \t]*"                            # optional leading indent of continuation
+)
+
+# Inline Unicode hyphen (U+2010) directly between word characters (no newline)
+# PyMuPDF sometimes concatenates spans such that the line-break is already
+# removed, leaving e.g. "adopt‐ing".  Strip the soft-hyphen between letters.
 _UNICODE_MID_HYPHEN_RE = re.compile(r"(\w)‐(\w)")
 
 
 def _rejoin_hyphens(text: str) -> str:
-    """Merge hyphenated breaks.
+    """Merge hyphenated line-break splits robustly.
 
-    Handles both:
-    - line-break hyphens: 'adopt-\ning' or 'adopt‐\ning' -> 'adopting'
-    - inline Unicode hyphens between letters: 'adopt‐ing' -> 'adopting'
+    Handles:
+    - Simple line-break hyphens: ``'adopt-\\ning'`` → ``'adopting'``
+    - Hyphens with intervening marker lines (•, —) between the split halves,
+      including across block boundaries (``'rea‐\\n—\\n\\nsoning'`` →
+      ``'reasoning'``).  This covers the case where the continuation word is
+      in the next extracted block and a bullet marker occupies the line between
+      the hyphen and the block break.
+    - Inline Unicode hyphens (U+2010) between word characters: ``'adopt‐ing'``
+      → ``'adopting'``.
+
+    Mid-line hyphens (``'chain-of-thought'``) are left unchanged because they
+    are not followed by a newline.
     """
-    # First handle newline-break hyphens
+    # Handle all line-break hyphens, including those with intervening markers
     text = _HYPHEN_NEWLINE_RE.sub("", text)
-    # Then handle inline Unicode soft-hyphens (U+2010) between word chars
+    # Then handle inline Unicode hyphens (U+2010) between word chars
     text = _UNICODE_MID_HYPHEN_RE.sub(r"\1\2", text)
     return text
 
@@ -420,9 +726,16 @@ def extract_narration_text(
 
     Processing pipeline per page:
       1. Extract blocks via get_text('dict') for font metadata.
-      2. Code blocks (monospace font): INCLUDED in narration (Issue #18).
-         Text is symbol-expanded via _expand_code_symbols() then voice-tagged
-         as __VOICE:code|| so tts.py synthesizes it slowly at CODE_SPEED (0.72×).
+      2. Code/output blocks (monospace font, Issue #55): SKIPPED.  A contiguous
+         run of monospace blocks emits exactly ONE "Code part I won't read."
+         marker followed by a "__CODE_SKIP_PAUSE__" sentinel (≥1.5 s silence)
+         so the listener knows something was skipped.  No code or output text
+         is read aloud.  This applies uniformly to both live streaming and
+         recording.
+         Token-soup blocks (control glyphs / symbol-heavy fragments) AND
+         adjacent readable token-render fragments (short, no sentence punct,
+         matches token-display patterns) are similarly skipped as one run with
+         "Token list I won't read." + "__CODE_SKIP_PAUSE__" (Task C).
       3. Skip footer/header blocks (small display font, ≤9.5pt).
       4. Skip footnote blocks (very small body font).
       5. Figure/table caption blocks ARE now included in reading order (Issue #9).
@@ -434,7 +747,9 @@ def extract_narration_text(
          sentinels (~1.0 s silence before and after) and voice-tagged for
          af_sky so they stand apart from surrounding body text (Issue #15).
       8. Collect remaining text in reading order (blocks are already sorted
-         top-to-bottom by PyMuPDF).
+         top-to-bottom by PyMuPDF).  Non-prose fragment blocks (short labels
+         with no terminal punctuation) have a trailing period appended so each
+         is read as a complete sentence (Task B).
       9. After collecting all pages, rejoin hyphenated line-breaks.
      10. Strip residual page-number lines.
      11. Collapse excessive whitespace.
@@ -442,47 +757,142 @@ def extract_narration_text(
     doc = pymupdf.open(pdf_path)
     try:
         chunks: list[str] = []
+        # Issue #55: track whether the previous block was a code/output block
+        # so we emit exactly ONE skip marker per contiguous code run.
+        _in_code_run: bool = False
+        # Task C: track whether the previous block was a token-display block
+        # (soup OR readable token-render fragment) so we emit exactly ONE
+        # "Token list I won't read." marker per contiguous token-display run.
+        _in_soup_run: bool = False
+
         for pg_idx in range(start_page, min(end_page + 1, doc.page_count)):
             page = doc[pg_idx]
             page_dict = page.get_text("dict", sort=True)  # sort=True = reading order
 
-            for block in page_dict.get("blocks", []):
+            # -------------------------------------------------------------------
+            # Two-pass per-page: classify blocks then emit.
+            #
+            # Pass 1: classify each text block as one of:
+            #   "code"    — all-monospace, skip (Issue #55)
+            #   "soup"    — token soup (control chars / high symbol density)
+            #   "render"  — readable token-render fragment (short, no punct,
+            #               token-display signal; adjacent to soup → skip)
+            #   "footer"  — running header/footer
+            #   "footnote"— small footnote
+            #   "heading" — chapter/section heading
+            #   "caption" — figure/table caption
+            #   "prose"   — ordinary body text / list item / label
+            #
+            # Pass 2: merge contiguous (soup + render) runs into token-display
+            # runs; contiguous code blocks into code runs.  Emit one marker per
+            # run.  A "render" block whose contiguous group contains NO "soup"
+            # block is demoted to "prose" (lone render cluster → keep it).
+            # -------------------------------------------------------------------
+
+            all_blocks = page_dict.get("blocks", [])
+
+            # Pass 1: classify
+            classified: list[tuple[str, dict, str]] = []  # (kind, block, block_text)
+            for block in all_blocks:
                 if block.get("type") != 0:
-                    # Skip image blocks (type 1)
+                    classified.append(("image", block, ""))
                     continue
 
-                # Collect all text from this block early — needed by both code
-                # and non-code paths.
                 line_texts = [
                     "".join(span["text"] for span in line.get("spans", []))
                     for line in block.get("lines", [])
                 ]
                 block_text = "\n".join(line_texts)
                 if not block_text.strip():
+                    classified.append(("empty", block, ""))
                     continue
 
-                # Code blocks MUST be checked BEFORE footer/footnote heuristics
-                # because in many books (e.g. O'Reilly with UbuntuMono at 8.5pt)
-                # code font size falls below the footer/footnote threshold (≤9.5pt).
-                # Issue #18: include code blocks, tagged for slow synthesis.
+                # Order matters: code check before footer (mono fonts can be small).
                 if _block_is_code(block):
-                    expanded = _expand_code_symbols(block_text)
-                    if expanded.strip():
-                        chunks.append(f"__VOICE:{_CODE_VOICE}||{expanded}")
+                    kind = "code"
+                elif _block_is_footer_or_header(block):
+                    kind = "footer"
+                elif _block_is_footnote(block):
+                    kind = "footnote"
+                elif _block_is_token_soup(block):
+                    kind = "soup"
+                elif _block_is_token_render_fragment(block):
+                    kind = "render"
+                elif _block_is_heading(block):
+                    kind = "heading"
+                elif _block_is_caption(block):
+                    kind = "caption"
+                else:
+                    kind = "prose"
+
+                classified.append((kind, block, block_text))
+
+            # Pass 2: keep "render" blocks only when their contiguous group
+            # contains at least one genuine "soup" block.  Pure "render"
+            # clusters are demoted to "prose" so they are narrated normally.
+            n = len(classified)
+
+            _TRANSPARENT = frozenset(("image", "empty", "footer", "footnote"))
+            _SKIP_CANDIDATE = frozenset(("soup", "render"))
+
+            groups: list[list[int]] = []
+            current_group: list[int] = []
+
+            for i, (kind, _, _) in enumerate(classified):
+                if kind in _TRANSPARENT:
+                    continue
+                if kind in _SKIP_CANDIDATE:
+                    current_group.append(i)
+                else:
+                    if current_group:
+                        groups.append(current_group)
+                        current_group = []
+            if current_group:
+                groups.append(current_group)
+
+            # Demote pure-render groups (no soup member).
+            for group in groups:
+                has_soup = any(classified[i][0] == "soup" for i in group)
+                if not has_soup:
+                    for i in group:
+                        kind, block, block_text = classified[i]
+                        if kind == "render":
+                            classified[i] = ("prose", block, block_text)
+
+            # Emit classified blocks.
+            for kind, block, block_text in classified:
+                if kind in ("image", "empty", "footer", "footnote"):
                     continue
 
-                if _block_is_footer_or_header(block):
+                # Code/output blocks (Issue #55): emit one marker + pause per run.
+                if kind == "code":
+                    _in_soup_run = False  # code run takes priority
+                    if not _in_code_run:
+                        chunks.append(_CODE_SKIP_MARKER)
+                        chunks.append(_CODE_SKIP_PAUSE_SENTINEL)
+                        _in_code_run = True
                     continue
-                if _block_is_footnote(block):
+
+                # Any non-code block ends the code run.
+                _in_code_run = False
+
+                # Token-display run: soup blocks + adjacent render fragments.
+                # Emit ONE "Token list I won't read." marker + pause per run.
+                if kind in ("soup", "render"):
+                    if not _in_soup_run:
+                        chunks.append(_TOKEN_SKIP_MARKER)
+                        chunks.append(_CODE_SKIP_PAUSE_SENTINEL)
+                        _in_soup_run = True
                     continue
-                # Note: _block_is_caption is no longer skipped — caption text
-                # is included in the narration stream (Issue #9).
+
+                # Any non-token-display block ends the soup run.
+                _in_soup_run = False
 
                 # Heading blocks: announce with "Title. " prefix, voice-tag for
                 # af_bella, emit as their own sentence-terminated paragraph, then
                 # emit the __HEADING_PAUSE__ sentinel so tts.py inserts ~1.1 s
                 # silence before the following body text (Issues #10, #15).
-                if _block_is_heading(block):
+                if kind == "heading":
                     heading = _normalize_heading_text(block_text)
                     if heading:
                         chunks.append(f"__VOICE:{_HEADING_VOICE}||{heading}")
@@ -491,13 +901,27 @@ def extract_narration_text(
                 # Caption blocks: wrap in __CAPTION_PAUSE__ sentinels (~1.0 s
                 # silence before and after) and voice-tag for af_sky so they
                 # stand apart from body text (Issue #15).
-                elif _block_is_caption(block):
+                elif kind == "caption":
                     chunks.append(_CAPTION_PAUSE_SENTINEL)
                     chunks.append(f"__VOICE:{_CAPTION_VOICE}||{block_text}")
                     chunks.append(_CAPTION_PAUSE_SENTINEL)
 
                 else:
-                    chunks.append(block_text)
+                    # Ordinary prose / label / list item (kind == "prose").
+                    #
+                    # Task B: detect distinct non-prose fragments (short labels,
+                    # list entries, token names like "— <gh_stars> —") that do
+                    # NOT end in sentence punctuation.  Append a period so each
+                    # is read as a complete sentence with correct prosody.
+                    #
+                    # CRITICAL: we NEVER add a period inside a single wrapping
+                    # prose sentence.  The guard `_is_prose_block` returns True
+                    # for any block with ≥3 long alphabetic words, protecting
+                    # all normal prose lines including multi-line wrapping sentences.
+                    emit_text = block_text
+                    if not _is_prose_block(block_text) and not _block_ends_sentence(block_text):
+                        emit_text = block_text.rstrip() + "."
+                    chunks.append(emit_text)
 
         # Use double newline between blocks so single \n (intra-block line
         # wraps) can be distinguished from block boundaries after cleanup.

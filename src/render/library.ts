@@ -44,6 +44,10 @@ export function initLibrary(opts: LibraryOptions): LibraryController {
 
   container.innerHTML = `
     <div class="library-root">
+      <div class="library-brand" role="img" aria-label="Immersive AI Reader">
+        <img class="library-brand-logo" src="/icon.png" alt="Immersive AI Reader app icon" />
+        <span class="library-brand-name">Immersive AI Reader</span>
+      </div>
       <div class="library-header">
         <h1 class="library-title">📚 Library</h1>
         <div id="library-appearance" class="library-appearance"></div>
@@ -181,6 +185,20 @@ function injectStyles(): void {
   style.textContent = `
     #library-view { height: 100%; overflow-y: auto; background: var(--bg); }
     .library-root { max-width: 1100px; margin: 0 auto; padding: 2rem 1.5rem; }
+    .library-brand {
+      display: flex; align-items: center; gap: 0.6rem; margin-bottom: 1.5rem;
+    }
+    .library-brand-logo {
+      width: 38px; height: 38px; border-radius: 8px; object-fit: contain;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.4);
+      image-rendering: -webkit-optimize-contrast;
+      image-rendering: crisp-edges;
+      flex-shrink: 0;
+    }
+    .library-brand-name {
+      font-size: 1.0rem; font-weight: 700; letter-spacing: 0.04em;
+      text-transform: uppercase; color: var(--text); white-space: nowrap;
+    }
     .library-header { display: flex; align-items: center; gap: 1rem; margin-bottom: 1rem; }
     .library-title { margin: 0; font-size: 1.6rem; color: var(--text-muted); flex: 1; }
     .library-appearance { display: flex; align-items: center; }
