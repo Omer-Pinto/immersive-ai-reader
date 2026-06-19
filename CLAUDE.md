@@ -26,7 +26,7 @@ To execute a batch, use **git worktrees + parallel expert sub-agents** against a
 4. Keep `open_issues.md` **canonical on `master`** (update statuses there; don't let agents edit it).
 5. **Merging the integration branch → `master` is the USER's decision, never the model's.** Each round merges a large amount of content; the user must test it on the integration port and **explicitly approve** before anything lands on `master`. Do NOT merge to `master` on your own judgement, no matter how green the tests are — wait for an explicit "merge it" / "approved". Until then, keep work on the integration branch and 6060 untouched.
 
-Gotchas learned the hard way: kill instances by **exact port** (`lsof -ti tcp:PORT | xargs kill`), never broad `pkill` (it killed the user's 6060); sub-agents sometimes claim they committed but didn't — verify with `git log`; `git add -A` can stage the `backend/.venv` symlink (gitignored); `nohup` instances can die when the launching shell session ends (relaunch with `nohup … </dev/null & disown`).
+Gotchas learned the hard way: kill instances by **exact port** (`lsof -ti tcp:PORT | xargs kill`), never broad `pkill` (it killed the user's 6060); sub-agents sometimes claim they committed but didn't — verify with `git log`; `git add -A` can stage the `backend/.venv` symlink (gitignored); the running app can stop on its own when a background session ends — if 6060 goes dark, just restart it with `./start.sh` (or `./start-instance.sh <backend_port> <frontend_port>` for a non-default port).
 
 **Deferred standalone experiments** (own branch, off `master`, NOT mixed into round work) are tracked in `open_issues.md`: **#31** (code-narration rework) and **#32** (Web Audio seek rewrite). Don't start them unless asked.
 
