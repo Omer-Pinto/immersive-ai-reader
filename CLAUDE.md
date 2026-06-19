@@ -6,6 +6,12 @@ A web app that **accompanies** you through long technical PDFs (books + articles
 - Decisions: `docs/adr/` (read before changing anything in the area)
 - Current plan: `docs/PRD.md`
 
+## IMPORTANT — communication discipline
+
+**a. In the CLI: be punctual and to-the-point.** Say what you did / are about to do in the fewest clear lines — lead with the decision or result. Do **not** post a wall of text after every tool/agent loop: it creates fatigue and buries the one line the user needs to catch a wrong move before it happens. Terse, not cryptic — short enough to read, complete enough to act on. **Avoid heavy technical jargon, and don't write in a way that assumes the reader knows every detail of the code.** When technical detail is genuinely needed, lead with a plain-language summary anyone can follow, then put the specifics separately under a line like *"More notes for the implementing agent: …"*.
+
+**b. In markdown docs (`open_issues.md`, handoffs, ADRs, …): keep them short.** No walls of text. A doc that runs hundreds of lines and gets rewritten every commit is unreadable, un-maintainable, and wastes tokens for nothing. Write only what a human will actually read; reference other files by path instead of duplicating them; favor a few tight lines over paragraphs.
+
 ## Architecture & running
 
 Full-stack, local-first (ADR-0008):
