@@ -173,7 +173,7 @@ CAPTION_VOICE = "af_sky"
 # encounters __VOICE:code||<text> it uses the service default voice at a
 # reduced speed so code is read slowly and intelligibly.
 CODE_PSEUDO_VOICE = "code"
-CODE_SPEED = 0.72  # ~28% slower than normal prose (1.0)
+CODE_SPEED = 1.0  # code reads at normal speed (same as prose)
 
 # Sentence-boundary split pattern: split after . ! ? or a newline.
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?\n])\s*")

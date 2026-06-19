@@ -300,11 +300,8 @@ def test_synth_normal_chunk_uses_normal_speed(tmp_path: Path) -> None:
     )
 
 
-def test_code_speed_is_slower_than_prose() -> None:
-    """CODE_SPEED must be meaningfully below 1.0 (at least 15% slower)."""
-    assert CODE_SPEED < 0.85, (
-        f"CODE_SPEED {CODE_SPEED} is not meaningfully below 1.0"
-    )
-    assert CODE_SPEED > 0.3, (
-        f"CODE_SPEED {CODE_SPEED} is unreasonably slow"
+def test_code_speed_is_normal() -> None:
+    """CODE_SPEED must be 1.0 — code reads at normal speed, same as prose."""
+    assert CODE_SPEED == pytest.approx(1.0), (
+        f"CODE_SPEED {CODE_SPEED} is not 1.0; code should read at normal speed"
     )
