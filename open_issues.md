@@ -38,12 +38,12 @@ Follow-up refinements raised during testing → see **#10** (say "Title" before 
 Enhancements requested during testing → see **#8** (default to current page; chapter modes).
 
 ## 4. Seek controls during playback are hard to use
-`[~]` partially done — buttons added but buggy → reopened as **#6**
+`[x]` superseded — relative-seek work tracked under #6/#24/#26, now folded into the #32 rewrite.
 
 The −20/−10/−5/+5/+10/+20s buttons were added (existing controls preserved), but they don't behave correctly. See **#6**.
 
 ## 5. Multi-page text selection looks and feels bad
-`[~]` improved but not resolved → remaining issues tracked as **#7**
+`[x]` done — resolved via #7 (smooth selection + correct multi-page attribution).
 
 The page-flooding is fixed (selection no longer paints whole pages/gutters/footers). Remaining problems → see **#7**.
 
@@ -54,7 +54,7 @@ The page-flooding is fixed (selection no longer paints whole pages/gutters/foote
 > **Global rule:** anything added to narration must apply equally to recording. There should be **no audible difference** between live in-app narration and a recording of the same pages — they are used interchangeably.
 
 ## 6. Relative seek buttons are broken
-`[!]` REOPENED — first attempt did not work; still stuck (see #16)
+`[x]` superseded — seek reliability folded into the #32 playback rewrite (see #24/#26/#32).
 
 - Clicking a button jumps to an arbitrary position regardless of the number of seconds on the button.
 - Pressing the same button several times in a row is ignored from the 2nd press onward — e.g. clicking +10 twice leaves you on the same second.
@@ -68,7 +68,7 @@ Expected: each click moves exactly ±N seconds from the current position, every 
 - When the selection spans multiple pages, the "picked" status still reports "picked X on page Y" using only the **first** page Y. It should reflect the true span (e.g. multiple pages / a page range), not just the first page.
 
 ## 8. Recording: smarter page selection
-`[!]` REOPENED — first attempt did not work (see #16)
+`[x]` done — fixed per #16 (record range defaults to current page; "Entire/Rest of chapter" scopes work).
 
 1. The page range suggested for recording should default to the **current page**, not page 1.
 2. Add recording scope options beyond an explicit range:
@@ -183,7 +183,7 @@ Consider adding fuzzy matching to search (there are libraries for this, e.g. Fus
 ## Round 5 — testing feedback on `enhance_reader` (2026-06-13)
 
 ## 26. Seek buttons STILL broken (4th/5th attempt)
-`[~]` REVERTED to simple baseline — proper fix deferred to #32.
+`[x]` closed — reverted to a best-effort baseline; the real seek fix is folded into #32.
 
 Five incremental attempts to make seeking reliable across the streamed per-chunk audio all failed in real use (repeats / stops during playback). Per decision: kept the +/- buttons wired to a basic best-effort relativeSeek, deleted all the cross-chunk spaghetti, and deferred the real fix to the Web Audio rewrite (#32). The buttons work for simple cases; precise cross-chunk seeking awaits #32.
 
@@ -193,7 +193,7 @@ Real symptoms during playback:
 The bug is in the actual chunked-audio playback after a seek (continuity / chunk-advance), NOT the displayed position. Must verify by monitoring real audio over time after a seek — does it play continuously forward from the target without repeating or stopping?
 
 ## 27. Fuzzy search doesn't work — constant results
-`[~]` REVERTED / REMOVED — fuzzy search removed entirely; search is back to exact-only (fuse.js dependency dropped). Can revisit later if wanted.
+`[x]` wontfix — fuzzy search removed entirely; search is back to exact-only (fuse.js dependency dropped). Can revisit later if wanted.
 
 Fuzzy search returns the same constant results regardless of the query. Either fix it properly (and document how to use it with examples) or remove it entirely.
 
