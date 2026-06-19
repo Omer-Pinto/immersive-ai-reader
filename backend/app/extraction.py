@@ -6,18 +6,22 @@ Non-negotiable (from CLAUDE.md):
   - Strip running headers/footers and page-number lines.
   - Rejoin hyphenation (ASCII '-' and Unicode U+2010).
   - Include figure/table caption text in the spoken stream (Issue #9).
-  - Include code blocks in the spoken stream, slowly and with symbol expansion
-    (Issue #18).  Code is tagged __VOICE:code||<expanded> so tts.py synthesizes
-    it at CODE_SPEED (0.72×) using the default voice.
+  - Code/output blocks are SKIPPED with a brief spoken marker (Issue #55).
+    A contiguous run of monospace-font blocks produces exactly one "Code."
+    marker in the narration stream so the listener knows something was skipped.
+    This applies to both live streaming and recording (same pipeline).
 
 Implementation:
   - Use PyMuPDF page.get_text('dict') to access font metadata.
   - Code blocks: any text span whose font name starts with a monospace/code
     font prefix (UbuntuMono, CourierNew, Courier, Consolas, Inconsolata,
     LiberationMono, DejaVuSansMono, Menlo, Monaco, etc.).
-    Code blocks are now INCLUDED in narration (Issue #18) rather than skipped.
-    Before tagging they pass through _expand_code_symbols() so operators are
-    named and function calls are spoken naturally.
+    Code blocks and program-output blocks (REPL transcripts, tensor dumps,
+    model output) all use the same monospace font in this book, so the single
+    monospace check handles both (Issue #55 Step-1 finding).
+    A contiguous group emits ONE "Code." marker; the code/output text is NOT
+    read aloud.  The _expand_code_symbols() helper is still available for
+    other callers but is no longer used in the extraction pipeline.
   - Running footer/header: blocks using 'MyriadPro-SemiboldCond' at ≤9pt
     (the O'Reilly book style for this PDF).  Generalised: any block where
     ALL spans use a footer/display font AND are at a small size (≤9.5pt).
@@ -420,9 +424,10 @@ def extract_narration_text(
 
     Processing pipeline per page:
       1. Extract blocks via get_text('dict') for font metadata.
-      2. Code blocks (monospace font): INCLUDED in narration (Issue #18).
-         Text is symbol-expanded via _expand_code_symbols() then voice-tagged
-         as __VOICE:code|| so tts.py synthesizes it slowly at CODE_SPEED (0.72×).
+      2. Code/output blocks (monospace font, Issue #55): SKIPPED.  A contiguous
+         run of monospace blocks emits exactly ONE "Code." marker so the
+         listener knows something was skipped.  No code or output text is read
+         aloud.  This applies uniformly to both live streaming and recording.
       3. Skip footer/header blocks (small display font, ≤9.5pt).
       4. Skip footnote blocks (very small body font).
       5. Figure/table caption blocks ARE now included in reading order (Issue #9).
@@ -442,13 +447,19 @@ def extract_narration_text(
     doc = pymupdf.open(pdf_path)
     try:
         chunks: list[str] = []
+        # Issue #55: track whether the previous block was a code/output block
+        # so we emit exactly ONE "Code." marker per contiguous code run.
+        _in_code_run: bool = False
+
         for pg_idx in range(start_page, min(end_page + 1, doc.page_count)):
             page = doc[pg_idx]
             page_dict = page.get_text("dict", sort=True)  # sort=True = reading order
 
             for block in page_dict.get("blocks", []):
                 if block.get("type") != 0:
-                    # Skip image blocks (type 1)
+                    # Skip image blocks (type 1) — do NOT reset _in_code_run;
+                    # an image between two mono blocks does not break the run
+                    # for skip purposes (extremely rare corner case, harmless).
                     continue
 
                 # Collect all text from this block early — needed by both code
@@ -461,15 +472,24 @@ def extract_narration_text(
                 if not block_text.strip():
                     continue
 
-                # Code blocks MUST be checked BEFORE footer/footnote heuristics
-                # because in many books (e.g. O'Reilly with UbuntuMono at 8.5pt)
-                # code font size falls below the footer/footnote threshold (≤9.5pt).
-                # Issue #18: include code blocks, tagged for slow synthesis.
+                # Code/output blocks MUST be checked BEFORE footer/footnote
+                # heuristics because in many books (e.g. O'Reilly with
+                # UbuntuMono at 8.5pt) code font size falls below the
+                # footer/footnote threshold (≤9.5pt).
+                #
+                # Issue #55: skip code/output blocks entirely; emit one "Code."
+                # marker per contiguous run so the listener knows they are
+                # skipping something without hearing number spew.
                 if _block_is_code(block):
-                    expanded = _expand_code_symbols(block_text)
-                    if expanded.strip():
-                        chunks.append(f"__VOICE:{_CODE_VOICE}||{expanded}")
+                    if not _in_code_run:
+                        # First block of a new code run: emit the marker.
+                        chunks.append("Code.")
+                        _in_code_run = True
+                    # Subsequent blocks in the same run: silently skip.
                     continue
+
+                # Any non-code block ends the code run.
+                _in_code_run = False
 
                 if _block_is_footer_or_header(block):
                     continue
