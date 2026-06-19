@@ -96,6 +96,13 @@ test.beforeEach(async ({ page }) => {
 // ------------------------------------------------------------------
 
 test.describe("Library", () => {
+  test("renders app icon and wordmark branding at the top of the Library view", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.locator(".library-brand-logo")).toBeVisible();
+    await expect(page.locator(".library-brand-logo")).toHaveAttribute("alt", "Immersive AI Reader app icon");
+    await expect(page.locator(".library-brand-name")).toHaveText("Immersive AI Reader");
+  });
+
   test("renders a book card with title and author from the backend", async ({ page }) => {
     await page.goto("/");
     await expect(page.locator(".library-book-title")).toHaveText("Test Book");
