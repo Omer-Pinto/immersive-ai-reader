@@ -10,14 +10,13 @@ Status legend: `[ ]` open · `[~]` in progress · `[x]` done
 
 > At-a-glance list of everything still open. The **canonical status + full detail live in each issue's own paragraph below**; this index just mirrors it. **Whenever an issue opens or closes, update this list too.**
 
-**🔴 Critical — breaking real use right now**
-- **#55** — Code + output blocks (model output, REPL dumps, tensor dumps) narrated as garbage: wrecks the cadence of the surrounding text and reads ~200 numbers aloud. Makes **code-heavy chapters unlistenable** (e.g. Alammar ch. 2–3). Fix: **skip them with a brief spoken marker, uniformly in live + recording** (no LLM, no modes).
-- **#32** — Narration **seek +/− buttons are broken in real use**: jump to an arbitrary spot (often +20), get stuck, or jump **backwards** (+10 mainly). Root cause is the chunk-stitched `<audio>` playback engine; the real fix is the Web Audio timeline rewrite. *(substantial; absorbs the old seek bugs #6/#24/#26)*
+**🔴 Main next-session target**
+- **#32** — Narration playback rewrite to a **single continuous-audio timeline**. Now the UMBRELLA for all narration-playback continuity. Its success criteria absorb the features built this session that had to be **dropped** because they broke the current chunk-stitched `<audio>` engine: reliable +/− seek, gapless page-turn (no halt), a sentence spanning two pages read as ONE unit, and the page-highlight/Follow staying in sync with the audio (no jumping ahead). Full criteria in #32 below.
 
-**🟢 Small bugs / improvements**
-- **#47** — Show the app name + icon on the Library page (branding currently only appears once a book is open).
+**🟢 Smaller — needs concrete examples**
+- **#56** — Narration prose-text quality: TTS pronunciation gaps ("words read shitty") + two separate prose sentences sometimes narrated as one run-on. Needs example phrases / page locations to fix precisely.
 
-*(retired: **#31** code-via-LLM — folded into #55's skip approach.)*
+*(Done & merged to `master` this session (2026-06-19): **#47** Library branding, **#55** skip code/output + token-soup blocks. Retired: **#31** code-via-LLM.)*
 
 ---
 
@@ -220,14 +219,23 @@ Instead, recording will simply **skip code (and output) blocks** with a brief sp
 
 If ever revisited, it'd be an **opt-in, hard-capped, cached** upgrade on top of the skip behavior — but it is **not planned**. Kept here for history.
 
-## 32. Reliable narration seek via a Web Audio timeline (standalone, deferred)
-`[~]` parked — own branch, own effort (like #31), NOT mixed into round work
+## 32. Single continuous-narration playback engine (Web Audio timeline) — MAIN NEXT TARGET
+`[~]` parked — the big, isolated rewrite; own branch off master. **This is now the UMBRELLA for ALL narration-playback continuity.**
 
-The relative-seek buttons keep breaking because a page is played as MANY separate per-chunk `<audio>` files stitched together in JS; seeking across them is race-prone (5 failed attempts). Playing a page as one file is a no-go (it would force a ~2-minute wait before narration starts — the chunking exists precisely for fast start).
+**Why:** narration currently plays a page as MANY separate per-chunk `<audio>` files stitched together in JS. Every attempt to improve continuity on top of this engine has broken in real use — seek (5+ failed attempts), and this session's gapless page-turn / cross-page sentence / highlight-sync, which **regressed page navigation badly** (e.g. open page 77, press play → it read page 66; 77 never read). The engine itself is the problem — stop patching it.
 
-The correct fix: keep the fast chunk-by-chunk start, but drive playback through the **Web Audio API** — decode each chunk into an AudioBuffer placed on ONE continuous timeline owned by us. Seeking = jump our own playhead clock to T and reschedule from the right buffer → exact, no file-stitching races. `decodeAudioData` handles the TTS's WAV directly, so NO backend change is needed. (MediaSource is out: browsers don't accept raw WAV via MSE.)
+**Approach:** keep the fast chunk-by-chunk START, but drive playback through the **Web Audio API** — decode each chunk (`decodeAudioData` on the TTS WAV; **no backend change**) into an AudioBuffer placed on ONE continuous timeline we own. We hold the playhead clock, so everything below becomes exact instead of race-prone. (MediaSource is out — browsers don't accept raw WAV via MSE. Playing a page as one file is also out — it forces a ~2-min wait before audio starts; chunking exists for fast start.)
 
-Scope: a real rewrite of the narration playback engine in `narration-panel.ts` (decode/schedule buffers, gapless chunk advance, pause/resume, speed, page-advance). Keep the existing +/- buttons; they become trivial native seeks. Verify by watching real audio play continuously through several seeks (incl. right after start before buffering). Do NOT start until explicitly requested; branch off master, isolated.
+**Success criteria — ALL of these (this is why the rewrite exists; they're the features that fell off the old engine this session):**
+1. **Reliable +/− seek** — each click moves exactly ±N seconds from the current position, every time, including across chunk boundaries; no repeats, no stalls. (Original #32; absorbs #6/#24/#26.)
+2. **Gapless page-turn** — narration flows from the last chunk of one page into the next with no audible halt (prefetch the next page's audio before the boundary).
+3. **Cross-page sentence as ONE unit** — a sentence spanning a page boundary is spoken continuously with consistent prosody, not two disconnected halves. (Backend may stitch the boundary sentence; the engine must play it seamlessly.)
+4. **Highlight/Follow stays in sync with the audio** — the green page highlight + Follow-scroll track WHERE THE AUDIO ACTUALLY IS, page by page; it must NEVER jump ahead of (or behind) the spoken words. This is the part that regressed catastrophically when bolted onto the old engine; it falls out naturally when the playhead maps to page positions on one timeline.
+5. **Pause/resume, speed, manual page nav (prev/next + chapter), and end-of-book** all keep working.
+
+**Scope:** a real rewrite of the playback engine in `src/render/narration-panel.ts` (decode/schedule buffers, gapless chunk advance, playhead→page mapping for the highlight, seek, pause/resume, speed). The +/− buttons become trivial native seeks. **Verify by LISTENING to real audio play continuously through several seeks AND page boundaries, while watching the highlight track it** — green tests have repeatedly lied here. Branch off master, isolated; do NOT mix with text-quality work.
+
+> History (2026-06-19, `round9`): criteria 2/3/4 were each built as patches on the OLD chunk-stitched engine. They worked in isolation but broke playback when combined (the page-77→66 regression), so they were reverted and the branches deleted. The approaches are preserved here as the success criteria; do them on the new engine, not as patches.
 
 ---
 
@@ -337,7 +345,7 @@ Real app icon (`public/icon.png`, swapped to icon2) + wordmark **"IMMERSIVE AI R
 The left Contents slide-in panel was narrower (260px) than the right AI Companion panel (320px). Both are now **320px** (symmetric). Files: `src/render/toc-panel.ts`.
 
 ## 47. Show the app name + icon on the Library page too
-`[ ]` UX
+`[x]` done — merged to `master` (2026-06-19, via `narration2`). Library shows the app icon + "Immersive AI Reader" wordmark above the heading; existing controls intact.
 
 The **Library** screen (the first thing the user sees) doesn't show the app branding — only a "📚 Library" heading. Add the app **icon** (`public/icon.png`) and the app **name** ("Immersive AI Reader") to the Library page so the branding is consistent with the reader header (#45). It's weird that the brand only appears once a book is open. Files: `src/render/library.ts` (and reuse the icon asset).
 
@@ -384,7 +392,7 @@ Neither `~/.immersive_reader/recordings/` nor `~/.immersive_reader/audio_cache/`
 Files: `backend/app/recording.py` (or a small `backend/app/eviction.py`), `backend/app/tts.py` (cache dir is owned there).
 
 ## 55. Skip code + output blocks (live + recording) — no LLM
-`[ ]` bug — **CRITICAL** (replaces the old "detect every special case" framing)
+`[x]` done — merged to `master` (2026-06-19, via `narration2`). Skips code blocks AND token-soup/token-render blocks (incl. readable ones like "English and CAPITAL IZATION"), emitting one isolated marker per run — **"Code part I won't read."** / **"Token list I won't read."** — each followed by a ~1.5s pause; long number/token dumps never spelled out. Verified across the book (0 prose false-skips; inline-code sentences like "…print input_ids…" kept). Applies to live + recording (per-page; identical). NOTE: the cross-page cadence/continuity smoothing attempted alongside this was dropped → folded into #32.
 
 Code and program-output blocks (REPL transcripts, model output, tensor dumps — often grey-background in the PDF) make technical chapters **unlistenable**: read as garbage, cadence bleeds into the surrounding prose, and long numeric/token dumps get spelled out digit-by-digit. Repro: Hands-On Large Language Models (Jay Alammar), ch. 2–3.
 
@@ -396,4 +404,24 @@ Code and program-output blocks (REPL transcripts, model output, tensor dumps —
 
 Files: `backend/app/extraction.py` (classify blocks + the skip), `backend/app/tts.py` (markers / cadence).
 
-> Note: separate from this — plain **prose** still has TTS pronunciation bugs ("words read shitty"); that's a normalization issue (NOT an LLM job, prose stays verbatim) and needs concrete example phrases to fix. Not tracked here yet.
+> Note: separate from this — plain **prose** still has TTS pronunciation bugs ("words read shitty"); now tracked as **#56**.
+
+---
+
+## Round 9 — narration text quality + the cross-page detour (2026-06-19)
+
+> **Shipped to `master`** (assembled cleanly on a fresh `narration2` branch = master + text-only changes; the playback engine was left **exactly as master**):
+> - **#47** Library branding.
+> - **#55** skip code/output + token-soup/token-render blocks → isolated "Code part I won't read." / "Token list I won't read." markers + 1.5s pause.
+> - hyphen-rejoin fix (words split across a line/block no longer read as two) and a non-prose fragment-break fix (labels/token-lists no longer glued into one run-on).
+>
+> **Attempted and DROPPED** (built on `round9` as patches over the chunk-stitched playback engine; worked alone but broke playback together — open page 77 → played page 66): gapless page-turn, cross-page sentence-as-one-unit, and highlight-sync. Branches deleted. **Not lost** — folded into **#32**'s success criteria. Lesson re-confirmed (again): do not patch the per-chunk `<audio>` engine; do the single continuous-audio-timeline rewrite (#32).
+
+## 56. Narration prose-text quality — pronunciation + sentence breaks (needs examples)
+`[ ]` text / needs-info
+
+Two PROSE-narration issues (text/normalization, NOT the playback engine):
+1. **Pronunciation gaps** — some ordinary words/phrases are still read wrong ("words read shitty") beyond the #19 normalization already shipped. Fix = extend the normalization rules (NOT an LLM job — prose stays verbatim).
+2. **Run-together prose sentences** — occasionally two SEPARATE prose sentences are narrated as one continuous run-on (no break), losing the listener. (#b this session fixed the non-prose *fragment* run-on — labels/token lists; this remaining case is between real prose sentences.)
+
+**Blocked on the user providing 2–3 concrete examples** (page + the exact text) for each, so the fix is precise and doesn't add spurious pauses to normal multi-line wrapping sentences.
