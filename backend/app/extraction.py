@@ -7,8 +7,10 @@ Non-negotiable (from CLAUDE.md):
   - Rejoin hyphenation (ASCII '-' and Unicode U+2010).
   - Include figure/table caption text in the spoken stream (Issue #9).
   - Code/output blocks are SKIPPED with a brief spoken marker (Issue #55).
-    A contiguous run of monospace-font blocks produces exactly one "Code."
-    marker in the narration stream so the listener knows something was skipped.
+    A contiguous run of monospace-font blocks produces exactly one
+    "Code part I won't read." marker in the narration stream so the listener
+    knows something was skipped, followed by a "__CODE_SKIP_PAUSE__" sentinel
+    (≥1.5 s silence) so narration resumes after an audible gap.
     This applies to both live streaming and recording (same pipeline).
 
 Implementation:
@@ -19,9 +21,10 @@ Implementation:
     Code blocks and program-output blocks (REPL transcripts, tensor dumps,
     model output) all use the same monospace font in this book, so the single
     monospace check handles both (Issue #55 Step-1 finding).
-    A contiguous group emits ONE "Code." marker; the code/output text is NOT
-    read aloud.  The _expand_code_symbols() helper is still available for
-    other callers but is no longer used in the extraction pipeline.
+    A contiguous group emits ONE "Code part I won't read." marker followed by
+    the "__CODE_SKIP_PAUSE__" sentinel (≥1.5 s silence); the code/output text
+    is NOT read aloud.  The _expand_code_symbols() helper is still available
+    for other callers but is no longer used in the extraction pipeline.
   - Running footer/header: blocks using 'MyriadPro-SemiboldCond' at ≤9pt
     (the O'Reilly book style for this PDF).  Generalised: any block where
     ALL spans use a footer/display font AND are at a small size (≤9.5pt).
@@ -30,9 +33,10 @@ Implementation:
   - Footnotes (superscript-sized body text at ≤8pt) are also excluded.
   - Figure/Table captions: italic body font blocks whose first line starts
     with "Figure" or "Table" — now included in narration (Issue #9).
-  - Hyphen-at-end-of-line rejoining: strip the hyphen character (ASCII 0x2D
-    or Unicode U+2010) immediately followed by a newline and merge the two
-    parts of the word.
+  - Hyphen-at-end-of-line rejoining: strip the hyphen character (ASCII 0x2D,
+    Unicode U+2010, U+2011, or U+00AD) at the end of a line and merge the two
+    halves of the word even when an intervening bullet/dash marker line (•, —)
+    separates the halves across a block boundary.
   - Headings/sub-titles: blocks that use the display/heading font at sizes
     above _HEADING_MIN_SIZE are narrated as their own paragraph, preceded by
     the spoken word "Title" so the listener knows a heading is coming (Issue
@@ -58,6 +62,7 @@ import pymupdf
 # Pause sentinels — tts.py maps each to a fixed-length silence WAV.
 _HEADING_PAUSE_SENTINEL = "__HEADING_PAUSE__"   # ~1.1 s gap after a heading
 _CAPTION_PAUSE_SENTINEL = "__CAPTION_PAUSE__"   # ~1.0 s gap around a caption
+_CODE_SKIP_PAUSE_SENTINEL = "__CODE_SKIP_PAUSE__"  # ≥1.5 s gap after "Code part I won't read."
 
 # Per-segment voice selection — prefix format: __VOICE:<voice_id>||<prose>
 # tts.py synthesizes these sub-chunks with the indicated kokoro voice.
@@ -350,26 +355,68 @@ def _normalize_heading_text(text: str) -> str:
 # Hyphenation rejoining
 # ---------------------------------------------------------------------------
 
-# Case 1: ASCII or Unicode hyphen at end of line before a newline
-#   e.g. "adopt-\ning" -> "adopting"
-_HYPHEN_NEWLINE_RE = re.compile(r"[-‐][ \t]*\n[ \t]*")
+# Hyphen characters that signal a line-break word split:
+#   U+002D  ASCII hyphen-minus (most common in plain text)
+#   U+2010  Unicode hyphen (used by some PDF renderers)
+#   U+2011  Non-breaking hyphen
+#   U+00AD  Soft hyphen
+#
+# Robust line-break rejoin (the root cause of the word-split bug):
+#
+# PDF books often produce block text like:
+#
+#   "…chain-of-thought rea‐\n—\n\nsoning."
+#
+# where the hyphenated word is split at a line boundary AND an intervening
+# bullet/dash marker line (•, —, –, ·) appears between the hyphen-line and the
+# continuation.  The two halves land in consecutive blocks (joined with \n\n).
+#
+# The old regex  r"[-‐][ \t]*\n[ \t]*"  only handled the simple case:
+# hyphen immediately followed by a newline.  When the continuation is in the
+# next block and there is a marker-only line in between, the old code would
+# remove the hyphen-newline but leave the marker and the block-separator \n\n,
+# so "rea‐\n—\n\nsoning" became "rea—\n\nsoning" — still split.
+#
+# The new regex handles all such cases in a single pass:
+#   [-‐‑­]  — any of the four hyphen characters
+#   [ \t]*\n               — optional trailing spaces then newline (end of hyphen line)
+#   (?:[ \t]*[•—–·]+[ \t]*\n+)*   — zero or more marker-only lines
+#   [ \t]*                 — optional leading indent of the continuation
+#
+# Mid-line hyphens (e.g. "chain-of-thought") are untouched because they are
+# NOT followed by a newline.
 
-# Case 2: Unicode hyphen (U+2010) directly between word characters (no newline)
-#   PyMuPDF sometimes concatenates spans such that the line-break is already
-#   removed, leaving e.g. "adopt‐ing".  Strip the soft-hyphen between letters.
+_HYPHEN_NEWLINE_RE = re.compile(
+    r"[-‐‑­][ \t]*\n"    # hyphen + optional spaces + newline
+    r"(?:[ \t]*[•—–·]+[ \t]*\n+)*"      # skip zero or more marker-only lines
+    r"[ \t]*"                            # optional leading indent of continuation
+)
+
+# Inline Unicode hyphen (U+2010) directly between word characters (no newline)
+# PyMuPDF sometimes concatenates spans such that the line-break is already
+# removed, leaving e.g. "adopt‐ing".  Strip the soft-hyphen between letters.
 _UNICODE_MID_HYPHEN_RE = re.compile(r"(\w)‐(\w)")
 
 
 def _rejoin_hyphens(text: str) -> str:
-    """Merge hyphenated breaks.
+    """Merge hyphenated line-break splits robustly.
 
-    Handles both:
-    - line-break hyphens: 'adopt-\ning' or 'adopt‐\ning' -> 'adopting'
-    - inline Unicode hyphens between letters: 'adopt‐ing' -> 'adopting'
+    Handles:
+    - Simple line-break hyphens: ``'adopt-\\ning'`` → ``'adopting'``
+    - Hyphens with intervening marker lines (•, —) between the split halves,
+      including across block boundaries (``'rea‐\\n—\\n\\nsoning'`` →
+      ``'reasoning'``).  This covers the case where the continuation word is
+      in the next extracted block and a bullet marker occupies the line between
+      the hyphen and the block break.
+    - Inline Unicode hyphens (U+2010) between word characters: ``'adopt‐ing'``
+      → ``'adopting'``.
+
+    Mid-line hyphens (``'chain-of-thought'``) are left unchanged because they
+    are not followed by a newline.
     """
-    # First handle newline-break hyphens
+    # Handle all line-break hyphens, including those with intervening markers
     text = _HYPHEN_NEWLINE_RE.sub("", text)
-    # Then handle inline Unicode soft-hyphens (U+2010) between word chars
+    # Then handle inline Unicode hyphens (U+2010) between word chars
     text = _UNICODE_MID_HYPHEN_RE.sub(r"\1\2", text)
     return text
 
@@ -425,9 +472,11 @@ def extract_narration_text(
     Processing pipeline per page:
       1. Extract blocks via get_text('dict') for font metadata.
       2. Code/output blocks (monospace font, Issue #55): SKIPPED.  A contiguous
-         run of monospace blocks emits exactly ONE "Code." marker so the
-         listener knows something was skipped.  No code or output text is read
-         aloud.  This applies uniformly to both live streaming and recording.
+         run of monospace blocks emits exactly ONE "Code part I won't read."
+         marker followed by a "__CODE_SKIP_PAUSE__" sentinel (≥1.5 s silence)
+         so the listener knows something was skipped.  No code or output text
+         is read aloud.  This applies uniformly to both live streaming and
+         recording.
       3. Skip footer/header blocks (small display font, ≤9.5pt).
       4. Skip footnote blocks (very small body font).
       5. Figure/table caption blocks ARE now included in reading order (Issue #9).
@@ -482,8 +531,10 @@ def extract_narration_text(
                 # skipping something without hearing number spew.
                 if _block_is_code(block):
                     if not _in_code_run:
-                        # First block of a new code run: emit the marker.
-                        chunks.append("Code.")
+                        # First block of a new code run: emit the marker then
+                        # the CODE_SKIP_PAUSE sentinel (≥1.5 s audible gap).
+                        chunks.append("Code part I won't read.")
+                        chunks.append(_CODE_SKIP_PAUSE_SENTINEL)
                         _in_code_run = True
                     # Subsequent blocks in the same run: silently skip.
                     continue

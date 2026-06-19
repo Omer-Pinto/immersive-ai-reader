@@ -136,6 +136,13 @@ _HEADING_SILENCE_SAMPLES = 26400  # 1.1 s × 24 000 Hz
 _CAPTION_PAUSE_SENTINEL = "__CAPTION_PAUSE__"
 _CAPTION_SILENCE_SAMPLES = 24000  # 1.0 s × 24 000 Hz
 
+# Sentinel emitted AFTER each "Code part I won't read." marker (Issue #55).
+# Gives the listener an audible gap before narration resumes so the transition
+# out of a skipped code block is clearly perceptible.
+# 36000 samples = 1.5 s × 24 000 Hz (≥1.5 s as required).
+_CODE_SKIP_PAUSE_SENTINEL = "__CODE_SKIP_PAUSE__"
+_CODE_SKIP_SILENCE_SAMPLES = 36000  # 1.5 s × 24 000 Hz
+
 # Per-segment voice selection (Issue #15).
 # Chunks that should be spoken in an alternate voice are tagged by extraction.py
 # with a leading "__VOICE:<voice_id>||" prefix.  tts.py strips the tag before
@@ -155,15 +162,16 @@ _VOICE_TAG_RE = re.compile(r"^__VOICE:([A-Za-z0-9_]+)\|\|(.+)$", re.DOTALL)
 # voice-tag boundaries are ALWAYS honoured regardless of how many tagged
 # segments appear between two pause sentinels (Issue #20).
 # The pattern captures three alternations in this priority order:
-#   group 1 — a pause sentinel (__HEADING_PAUSE__ or __CAPTION_PAUSE__)
+#   group 1 — a pause sentinel (__HEADING_PAUSE__, __CAPTION_PAUSE__, or
+#              __CODE_SKIP_PAUSE__)
 #   group 2+3 — a voice-tagged segment: __VOICE:<id>|| followed by text up to
 #               the next special marker (sentinel or next __VOICE: tag)
 #   group 4 — plain prose (everything else up to the next special marker)
 # We use re.DOTALL so newlines are treated as ordinary chars within prose.
 _NARR_TOKEN_RE = re.compile(
-    r"(__HEADING_PAUSE__|__CAPTION_PAUSE__)"          # group 1: silence sentinel
-    r"|__VOICE:([A-Za-z0-9_]+)\|\|((?:(?!__HEADING_PAUSE__|__CAPTION_PAUSE__|__VOICE:).)+)"  # groups 2,3: tagged
-    r"|((?:(?!__HEADING_PAUSE__|__CAPTION_PAUSE__|__VOICE:).)+)",                             # group 4: plain prose
+    r"(__HEADING_PAUSE__|__CAPTION_PAUSE__|__CODE_SKIP_PAUSE__)"   # group 1: silence sentinel
+    r"|__VOICE:([A-Za-z0-9_]+)\|\|((?:(?!__HEADING_PAUSE__|__CAPTION_PAUSE__|__CODE_SKIP_PAUSE__|__VOICE:).)+)"  # groups 2,3: tagged
+    r"|((?:(?!__HEADING_PAUSE__|__CAPTION_PAUSE__|__CODE_SKIP_PAUSE__|__VOICE:).)+)",                             # group 4: plain prose
     re.DOTALL,
 )
 
@@ -606,7 +614,7 @@ class TTSService:
 
     # Set of all sentinel strings that represent silence gaps (not speech).
     _SILENCE_SENTINELS: frozenset[str] = frozenset(
-        [_HEADING_PAUSE_SENTINEL, _CAPTION_PAUSE_SENTINEL]
+        [_HEADING_PAUSE_SENTINEL, _CAPTION_PAUSE_SENTINEL, _CODE_SKIP_PAUSE_SENTINEL]
     )
 
     def _chunks_for(self, text: str) -> list[str]:
@@ -719,6 +727,10 @@ class TTSService:
         if chunk_text == _CAPTION_PAUSE_SENTINEL:
             buf = io.BytesIO()
             sf.write(buf, np.zeros(_CAPTION_SILENCE_SAMPLES, dtype=np.float32), 24000, format="WAV")
+            return buf.getvalue()
+        if chunk_text == _CODE_SKIP_PAUSE_SENTINEL:
+            buf = io.BytesIO()
+            sf.write(buf, np.zeros(_CODE_SKIP_SILENCE_SAMPLES, dtype=np.float32), 24000, format="WAV")
             return buf.getvalue()
 
         # Resolve per-segment voice, speed, and actual prose text.
@@ -834,6 +846,7 @@ class TTSService:
             is_sentinel = chunk_text in (
                 _HEADING_PAUSE_SENTINEL,
                 _CAPTION_PAUSE_SENTINEL,
+                _CODE_SKIP_PAUSE_SENTINEL,
             )
             if i < len(chunks) - 1 and not is_sentinel:
                 sample_arrays.append(silence)
