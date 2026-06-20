@@ -407,8 +407,11 @@ export async function initReader(
       }
 
       const canvas = document.createElement("canvas");
-      canvas.width = viewport.width;
-      canvas.height = viewport.height;
+      const dpr = window.devicePixelRatio || 1;
+      canvas.width = Math.round(viewport.width * dpr);
+      canvas.height = Math.round(viewport.height * dpr);
+      canvas.style.width = `${viewport.width}px`;
+      canvas.style.height = `${viewport.height}px`;
       canvas.setAttribute("aria-label", `PDF page ${slot.page}`);
 
       const ctx = canvas.getContext("2d");
@@ -417,7 +420,11 @@ export async function initReader(
       slot.el.appendChild(canvas);
       slot.canvas = canvas;
 
-      await pdfPage.render({ canvas, viewport }).promise;
+      await pdfPage.render({
+        canvas,
+        viewport,
+        transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
+      }).promise;
 
       // Render a transparent, selectable text layer over the canvas so the
       // reader can highlight text with the cursor like a normal PDF reader
