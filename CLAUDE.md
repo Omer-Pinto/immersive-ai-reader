@@ -6,6 +6,14 @@ A web app that **accompanies** you through long technical PDFs (books + articles
 - Decisions: `docs/adr/` (read before changing anything in the area)
 - Current plan: `docs/PRD.md`
 
+## Product view
+
+- Mac-only web app. No mobile or live "in the car" mode; offline/away-from-desk listening is served only by Record → MP3.
+- No reading history — only a single resume position per book (no log of pages read, skipped, or revisited).
+- The LLM Companion runs **any user-written prompt over any user-selected part of the book** (pages or selected text), not just summarize/Q&A. It replaces copy-pasting large passages to/from ChatGPT.
+- Design constraints: user stays in control, AI is opt-in per action (no autonomous behavior), chapter/sub-chapter is the semantic unit (not the page), LLM calls stay bounded and cost-aware.
+- Long-term direction: persist Companion notes across the whole Library and turn them into reusable knowledge (graph nodes / RAG). Aspirational, not planned work.
+
 ## IMPORTANT — communication discipline
 
 **a. In the CLI: be punctual and to-the-point.** Say what you did / are about to do in the fewest clear lines — lead with the decision or result. Do **not** post a wall of text after every tool/agent loop: it creates fatigue and buries the one line the user needs to catch a wrong move before it happens. Terse, not cryptic — short enough to read, complete enough to act on. **Avoid heavy technical jargon, and don't write in a way that assumes the reader knows every detail of the code.** When technical detail is genuinely needed, lead with a plain-language summary anyone can follow, then put the specifics separately under a line like *"More notes for the implementing agent: …"*.
