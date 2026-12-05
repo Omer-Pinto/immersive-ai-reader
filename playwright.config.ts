@@ -15,9 +15,6 @@ export default defineConfig({
     port: 6060,
     reuseExistingServer: false,
     timeout: 30_000,
-    // Provide a dummy key so VITE_OPENAI_API_KEY is non-empty in E2E tests.
-    // Real network calls never happen — api.openai.com is stubbed via page.route.
-    env: { ...process.env, VITE_OPENAI_API_KEY: "sk-test-dummy" },
   },
   projects: [
     {

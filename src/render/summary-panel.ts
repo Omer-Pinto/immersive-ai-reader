@@ -11,11 +11,13 @@
  *   - Selected text → whatever the reader highlighted on the page (native
  *                     browser selection over the text layer).
  *
- * Source (grounding) selects where the answer's facts come from: Book (only the
- * window), Web (web_search, no book text), or Both.
+ * The model is a Claude Code session on the Mac (ADR-0012): the first Run of a
+ * book starts a conversation, later Runs continue it (the model remembers), and
+ * Clear starts over. The thread and the command that opens the same
+ * conversation in a terminal are shown under Run. One conversation per book,
+ * remembered by the browser.
  *
  * Per ADR-0003: no AI call until the reader clicks Run.
- * Per ADR-0006: BYO key from .env, direct browser → OpenAI call.
  *
  * Layout (Task #34): #ai-panel is a RIGHT slide-in panel, closed by default.
  * A ✨ toggle button is injected into the reader header. The panel slides in
@@ -27,14 +29,16 @@ import type { PageSelection } from "./renderer.js";
 import { extractPageWindow } from "../core/text-extraction.js";
 import {
   runAiAction,
-  loadKeyStatus,
+  loadAiStatus,
   saveModel,
   loadModel,
-  DEFAULT_MODEL,
-  MissingApiKeyError,
+  loadConversation,
+  saveConversation,
+  clearConversation,
+  SessionGoneError,
   LlmApiError,
 } from "../core/llm.js";
-import type { AiSource, AiMode } from "../core/llm.js";
+import type { AiMode, Conversation } from "../core/llm.js";
 
 // ------------------------------------------------------------------
 // Types
@@ -61,6 +65,16 @@ export interface AiPanelOptions {
   reader: Reader;
   /** Renderer controls for visual marking + chosen-text selection. */
   view?: ReaderViewControls;
+}
+
+/** Controller returned to the app shell. */
+export interface AiPanelController {
+  /**
+   * Bind the panel to a book: its conversation (if the browser remembers one)
+   * is shown and continued. `key` is the Library book's id, "local" for a file
+   * opened outside the Library, or null when no book is open.
+   */
+  setBook(key: string | null): void;
 }
 
 type Granularity = "page" | "selection";
@@ -92,10 +106,12 @@ function endsPreview(text: string): string {
  * Inject and wire the AI panel into the given container.
  * Idempotent: calling it twice won't duplicate the panel.
  */
-export function initSummaryPanel(opts: AiPanelOptions): void {
+export function initSummaryPanel(opts: AiPanelOptions): AiPanelController {
   const { container, reader, view } = opts;
 
-  if (container.querySelector("#ai-panel") ?? container.querySelector("#summary-panel")) return;
+  if (container.querySelector("#ai-panel") ?? container.querySelector("#summary-panel")) {
+    return { setBook: () => {} };
+  }
 
   injectStyles();
 
@@ -162,42 +178,79 @@ export function initSummaryPanel(opts: AiPanelOptions): void {
 
   const questionInput = panel.querySelector<HTMLTextAreaElement>("#ai-question")!;
 
-  const sourceWeb = panel.querySelector<HTMLInputElement>("#ai-source-web")!;
-  const sourceBoth = panel.querySelector<HTMLInputElement>("#ai-source-both")!;
-
   const modelSelect = panel.querySelector<HTMLSelectElement>("#ai-model")!;
 
   const runBtn = panel.querySelector<HTMLButtonElement>("#ai-run-btn")!;
+  const clearBtn = panel.querySelector<HTMLButtonElement>("#ai-clear-btn")!;
+  const resumeRow = panel.querySelector<HTMLElement>("#ai-resume")!;
+  const resumeInput = panel.querySelector<HTMLInputElement>("#ai-resume-command")!;
+  const resumeCopyBtn = panel.querySelector<HTMLButtonElement>("#ai-resume-copy")!;
   const resultArea = panel.querySelector<HTMLElement>("#ai-result")!;
   const statusArea = panel.querySelector<HTMLElement>("#ai-status")!;
 
   // ------------------------------------------------------------------
-  // Key status
+  // Claude Code status + the models it offers
   // ------------------------------------------------------------------
-  // The key lives on the server now; ask the backend whether it's configured.
-  let hasKey = false;
-  keyStatus.textContent = "Checking OpenAI key…";
+  let ready = false;
+  const NOT_READY = "Claude Code is not signed in on this Mac — run `claude` in a terminal once";
+  keyStatus.textContent = "Checking Claude Code…";
   keyStatus.dataset["hasKey"] = "false";
-  void loadKeyStatus().then((ok) => {
-    hasKey = ok;
-    keyStatus.textContent = ok
-      ? "OpenAI key loaded on the server"
-      : "No OpenAI key — set OPENAI_API_KEY on the server and restart";
-    keyStatus.dataset["hasKey"] = ok ? "true" : "false";
+  void loadAiStatus().then((status) => {
+    ready = status.ready;
+    keyStatus.textContent = ready ? "Claude Code · signed in on this Mac" : NOT_READY;
+    keyStatus.dataset["hasKey"] = ready ? "true" : "false";
+    for (const m of status.models) modelSelect.add(new Option(m.name, m.id));
+    const saved = loadModel();
+    modelSelect.value = saved && status.models.some((m) => m.id === saved) ? saved : status.defaultModel;
   });
+  modelSelect.addEventListener("change", () => saveModel(modelSelect.value));
 
   // ------------------------------------------------------------------
-  // Model: load persisted value
+  // The conversation of the open book
   // ------------------------------------------------------------------
-  modelSelect.value = loadModel();
-  // If a previously-saved model is no longer offered (e.g. the removed
-  // gpt-5.5-pro), the select ends up with an empty value — fall back to the
-  // default so we never POST an empty/invalid model.
-  if (!modelSelect.value) {
-    modelSelect.value = DEFAULT_MODEL;
-    saveModel(DEFAULT_MODEL);
+  let bookKey: string | null = null;
+  let conversation: Conversation | null = null;
+  let running = false;
+
+  function renderConversation(): void {
+    resultArea.replaceChildren();
+    for (const turn of conversation?.turns ?? []) {
+      const el = document.createElement("div");
+      el.className = "ai-turn";
+      const ask = document.createElement("div");
+      ask.className = "ai-turn-ask";
+      ask.textContent = turn.ask;
+      const answer = document.createElement("div");
+      answer.className = "ai-turn-answer";
+      answer.textContent = turn.answer;
+      el.append(ask, answer);
+      resultArea.appendChild(el);
+    }
+    clearBtn.disabled = running || conversation === null;
+    resumeRow.hidden = !conversation?.resumeCommand;
+    resumeInput.value = conversation?.resumeCommand ?? "";
+    resumeCopyBtn.textContent = "Copy";
   }
-  modelSelect.addEventListener("change", () => saveModel(modelSelect.value));
+
+  clearBtn.addEventListener("click", () => {
+    if (bookKey !== null) clearConversation(bookKey);
+    conversation = null;
+    renderConversation();
+    showStatus("Conversation cleared. The next Run starts a new one.", "info");
+  });
+
+  resumeInput.addEventListener("focus", () => resumeInput.select());
+  resumeCopyBtn.addEventListener("click", () => {
+    const text = resumeInput.value;
+    const done = (): void => { resumeCopyBtn.textContent = "Copied"; };
+    // The clipboard API exists only on https or localhost; the app is also served over plain http.
+    const fallback = (): void => {
+      resumeInput.select();
+      if (document.execCommand("copy")) done();
+    };
+    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).then(done, fallback);
+    else fallback();
+  });
 
   // ------------------------------------------------------------------
   // Current chosen-text selection (native highlight on the page)
@@ -254,105 +307,97 @@ export function initSummaryPanel(opts: AiPanelOptions): void {
     const mode: AiMode = question ? "ask" : "summarize";
     const instruction = question || SUMMARISE_INSTRUCTION;
 
-    let source: AiSource = "book";
-    if (sourceWeb.checked) source = "web";
-    else if (sourceBoth.checked) source = "both";
-
-    const model = modelSelect.value || DEFAULT_MODEL;
-    if (!hasKey) {
-      showStatus(
-        "No OpenAI key — set OPENAI_API_KEY on the server and restart.",
-        "error"
-      );
+    if (!ready) {
+      showStatus(`${NOT_READY}.`, "error");
       return;
     }
-
-    // Web-only with no question: nothing to summarise from the web.
-    if (source === "web" && !question) {
-      showStatus("Type a question — Web source has no book passage to summarise.", "error");
+    if (!pdf) {
+      showStatus("Open a Document first.", "error");
       return;
     }
 
     let windowText = "";
-    const needsBook = source === "book" || source === "both";
-
-    if (needsBook) {
-      if (!pdf) {
-        showStatus("Open a Document first.", "error");
-        return;
-      }
-
-      runBtn.disabled = true;
-      resultArea.textContent = "";
-      const g = currentGranularity();
-
-      try {
-        if (g === "selection") {
-          if (!currentSelection || !currentSelection.text.trim()) {
-            showStatus("Highlight some text on the page first.", "error");
-            runBtn.disabled = false;
-            return;
-          }
-          view?.clearPageMarks();
-          windowText = currentSelection.text;
-          const actionPageLabel = currentSelection.endPage > currentSelection.page
-            ? `pp.${currentSelection.page}–${currentSelection.endPage}`
-            : `p.${currentSelection.page}`;
-          showStatus(`${verb(mode)} your selection on ${actionPageLabel}…`, "info");
-        } else {
-          // page
-          const numN = parseInt(numNInput.value, 10);
-          if (isNaN(numN) || numN < 1) {
-            showStatus("Enter a valid number of pages (≥ 1).", "error");
-            runBtn.disabled = false;
-            return;
-          }
-          showStatus("Extracting text…", "info");
-          const { text, startPage, endPage } = await extractPageWindow({
-            pdf,
-            startPage: reader.position.page,
-            numPages: numN,
-          });
-          if (!text) {
-            showStatus("No text found in the selected page range.", "error");
-            runBtn.disabled = false;
-            return;
-          }
-          windowText = text;
-          view?.clearSelection();
-          view?.markPageRange(startPage, endPage);
-          view?.goToPage(startPage);
-          showStatus(`${verb(mode)} pages ${startPage}–${endPage} (orange)…`, "info");
+    let scope = ""; // "pages 3–5", "your selection on p.12": for the status line and the thread
+    try {
+      if (currentGranularity() === "selection") {
+        if (!currentSelection || !currentSelection.text.trim()) {
+          showStatus("Highlight some text on the page first.", "error");
+          return;
         }
-      } catch (err) {
-        showStatus(`Extraction error: ${String(err)}`, "error");
-        runBtn.disabled = false;
-        return;
+        view?.clearPageMarks();
+        windowText = currentSelection.text;
+        scope = currentSelection.endPage > currentSelection.page
+          ? `your selection on pp.${currentSelection.page}–${currentSelection.endPage}`
+          : `your selection on p.${currentSelection.page}`;
+      } else {
+        const numN = parseInt(numNInput.value, 10);
+        if (isNaN(numN) || numN < 1) {
+          showStatus("Enter a valid number of pages (≥ 1).", "error");
+          return;
+        }
+        showStatus("Extracting text…", "info");
+        const { text, startPage, endPage } = await extractPageWindow({
+          pdf,
+          startPage: reader.position.page,
+          numPages: numN,
+        });
+        if (!text) {
+          showStatus("No text found in the selected page range.", "error");
+          return;
+        }
+        windowText = text;
+        view?.clearSelection();
+        view?.markPageRange(startPage, endPage);
+        view?.goToPage(startPage);
+        scope = startPage === endPage ? `page ${startPage}` : `pages ${startPage}–${endPage}`;
       }
-    } else {
-      // Web-only
-      runBtn.disabled = true;
-      resultArea.textContent = "";
-      showStatus("Searching the web…", "info");
+    } catch (err) {
+      showStatus(`Extraction error: ${String(err)}`, "error");
+      return;
     }
 
+    const runKey = bookKey; // the book this answer belongs to, even if another is opened meanwhile
+    const before = conversation;
+    running = true;
+    runBtn.disabled = true;
+    clearBtn.disabled = true;
+    showStatus(`${verb(mode)} ${scope}${scope.startsWith("pages") || scope.startsWith("page ") ? " (orange)" : ""}…`, "info");
+
     try {
-      const result = await runAiAction({ mode, instruction, windowText, source, model });
-      resultArea.textContent = result;
-      showStatus("Done.", "success");
+      const answer = await runAiAction({
+        mode,
+        instruction,
+        windowText,
+        model: modelSelect.value,
+        sessionId: before?.sessionId,
+        sameWindow: before !== null && before.lastWindow === windowText,
+      });
+      const next: Conversation = {
+        sessionId: answer.sessionId,
+        resumeCommand: answer.resumeCommand,
+        turns: [...(before?.turns ?? []), { ask: question || `Summarise ${scope}`, answer: answer.text }],
+        lastWindow: windowText,
+      };
+      if (runKey !== null) saveConversation(runKey, next);
+      if (runKey === bookKey) {
+        conversation = next;
+        questionInput.value = "";
+        renderConversation();
+        resultArea.lastElementChild?.scrollIntoView({ block: "nearest" });
+        showStatus(`Answered by ${answer.modelUsed}.`, "success");
+      }
     } catch (err) {
-      if (err instanceof MissingApiKeyError) {
-        showStatus(
-          "No OpenAI key — set OPENAI_API_KEY on the server and restart.",
-          "error"
-        );
+      if (err instanceof SessionGoneError) {
+        showStatus(err.message, "error");
       } else if (err instanceof LlmApiError) {
-        showStatus(`API error (${err.status}): ${err.message}`, "error");
+        showStatus(`Claude Code error (${err.status}): ${err.message}`, "error");
       } else {
         showStatus(`Error: ${err instanceof Error ? err.message : String(err)}`, "error");
       }
     } finally {
+      running = false;
       runBtn.disabled = false;
+      clearBtn.disabled = conversation === null;
     }
   }
 
@@ -364,6 +409,17 @@ export function initSummaryPanel(opts: AiPanelOptions): void {
     statusArea.textContent = message;
     statusArea.dataset["type"] = type;
   }
+
+  renderConversation();
+
+  return {
+    setBook(key: string | null): void {
+      bookKey = key;
+      conversation = key === null ? null : loadConversation(key);
+      renderConversation();
+      showStatus("", "info");
+    },
+  };
 }
 
 // ------------------------------------------------------------------
@@ -371,21 +427,6 @@ export function initSummaryPanel(opts: AiPanelOptions): void {
 // ------------------------------------------------------------------
 
 function buildPanelHTML(): string {
-  // Prices are $/1M tokens (input/output), so the choice isn't a guessing game.
-  // Expensive frontier models (gpt-5.5 / gpt-5.5-pro) were removed on purpose.
-  const models = [
-    { value: "gpt-5.4-nano", label: "gpt-5.4-nano · $0.20/$1.25 (default)" },
-    { value: "gpt-4o-mini", label: "gpt-4o-mini · cheapest $0.15/$0.60" },
-    { value: "gpt-5.4-mini", label: "gpt-5.4-mini · $0.75/$4.50" },
-  ];
-
-  const modelOptions = models
-    .map(
-      (m) =>
-        `<option value="${m.value}"${m.value === DEFAULT_MODEL ? " selected" : ""}>${m.label}</option>`
-    )
-    .join("\n        ");
-
   return `
     <div class="ai-panel-inner">
 
@@ -395,7 +436,7 @@ function buildPanelHTML(): string {
         <button id="ai-panel-close" class="ai-panel-close-btn" aria-label="Close AI Companion" data-tip="Close">&#x2715;</button>
       </div>
 
-      <!-- API key status — always visible so the user knows if it's missing -->
+      <!-- Claude Code status — always visible so the user knows if it's missing -->
       <div class="ai-key-row">
         <span id="ai-key-status" class="ai-key-status"></span>
       </div>
@@ -453,9 +494,7 @@ function buildPanelHTML(): string {
       <!-- ── MODEL ── -->
       <div class="ai-group">
         <label for="ai-model" class="ai-group-label">Model</label>
-        <select id="ai-model" class="ai-select">
-          ${modelOptions}
-        </select>
+        <select id="ai-model" class="ai-select"></select>
       </div>
 
       <!-- ── QUESTION ── The one box -->
@@ -464,15 +503,25 @@ function buildPanelHTML(): string {
           id="ai-question"
           class="ai-textarea"
           rows="3"
-          placeholder="Ask anything about what you're reading. Say nothing and I'll summarise nicely…"
+          placeholder="Ask anything about what you're reading — follow-up questions too. Say nothing and I'll summarise nicely…"
         ></textarea>
       </div>
 
       <!-- ── RUN ── Action + feedback -->
       <div class="ai-run-area">
-        <button id="ai-run-btn" class="ai-btn-primary">Run</button>
+        <div class="ai-run-row">
+          <button id="ai-run-btn" class="ai-btn-primary">Run</button>
+          <button id="ai-clear-btn" class="ai-btn-secondary" title="Forget this conversation and start a new one" disabled>Clear</button>
+        </div>
         <div id="ai-status" class="ai-status"></div>
         <div id="ai-result" class="ai-result" aria-live="polite"></div>
+        <div id="ai-resume" class="ai-resume" hidden>
+          <span class="ai-group-label">Continue in a terminal</span>
+          <div class="ai-resume-row">
+            <input id="ai-resume-command" class="ai-input ai-resume-command" type="text" readonly aria-label="Command to continue this conversation in a terminal" />
+            <button id="ai-resume-copy" class="ai-btn-secondary">Copy</button>
+          </div>
+        </div>
       </div>
 
     </div>
@@ -548,7 +597,9 @@ function injectStyles(): void {
        Panel inner layout (Task #35 — visual hierarchy refactor)
     ---------------------------------------------------------------- */
     .ai-panel-inner {
-      width: 320px;
+      /* The panel's 1px border is inside its 320px: 319 keeps the content from
+         being 1px wider than the panel (which gave a sideways scrollbar). */
+      width: 319px;
       padding: 0 0 1.5rem;
       display: flex;
       flex-direction: column;
@@ -745,8 +796,25 @@ function injectStyles(): void {
       flex-direction: column;
       gap: 0.55rem;
     }
+    .ai-run-row {
+      display: flex;
+      gap: 0.5rem;
+    }
+    .ai-btn-secondary {
+      flex-shrink: 0;
+      padding: 0 0.8rem;
+      background: var(--surface2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 0.82rem;
+    }
+    .ai-btn-secondary:hover:not(:disabled) { background: var(--border); }
+    .ai-btn-secondary:disabled { opacity: 0.45; cursor: not-allowed; }
     .ai-btn-primary {
-      width: 100%;
+      flex: 1;
+      min-width: 0;
       padding: 0.6rem 1rem;
       background: var(--accent);
       color: var(--surface);
@@ -779,15 +847,50 @@ function injectStyles(): void {
       color: #7ec8a0;
     }
 
-    /* Result area */
+    /* The conversation: one block per question, oldest first */
     .ai-result {
       font-size: 0.875rem;
       line-height: 1.65;
       color: var(--text);
-      white-space: pre-wrap;
-      word-break: break-word;
+      display: flex;
+      flex-direction: column;
+      gap: 0.9rem;
       padding: 0.1rem 0;
     }
+    .ai-turn-ask {
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: var(--accent);
+      padding-left: 0.55rem;
+      border-left: 2px solid var(--accent);
+      margin-bottom: 0.3rem;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .ai-turn-answer {
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    /* The command that opens this conversation in a terminal */
+    .ai-resume {
+      display: flex;
+      flex-direction: column;
+      gap: 0.35rem;
+      padding-top: 0.7rem;
+      border-top: 1px solid var(--border);
+    }
+    .ai-resume-row {
+      display: flex;
+      gap: 0.4rem;
+    }
+    .ai-resume-command {
+      flex: 1;
+      min-width: 0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.72rem;
+    }
+    .ai-resume-copy, #ai-resume-copy { padding: 0.25rem 0.6rem; }
   `;
   document.head.appendChild(style);
 }

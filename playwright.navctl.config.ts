@@ -10,8 +10,7 @@ export default defineConfig({
     command: "npx vite --port 6262",
     port: 6262,
     reuseExistingServer: false,
-    timeout: 30_000,
-    env: { ...process.env, VITE_OPENAI_API_KEY: "sk-test-dummy" },
+    timeout: 30_000
   },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
 });

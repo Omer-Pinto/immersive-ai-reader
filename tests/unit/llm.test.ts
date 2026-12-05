@@ -1,184 +1,126 @@
 /**
- * Unit tests for src/core/llm.ts — the AI proxy client.
- *
- * The key now lives on the SERVER (ADR-0011): runAiAction posts to /api/ai and
- * must NOT send any Authorization header from the browser. All tests inject a
- * fake fetchImpl — no real network.
+ * Unit tests for the AI Companion's client (src/core/llm.ts): the request it
+ * sends for a first question and for a follow-up, the errors it tells apart,
+ * and what the browser remembers of a conversation.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
   runAiAction,
-  loadKeyStatus,
-  saveModel,
+  loadAiStatus,
+  loadConversation,
+  saveConversation,
+  clearConversation,
   loadModel,
-  MissingApiKeyError,
+  saveModel,
   LlmApiError,
-  AI_ENDPOINT,
-  AI_STATUS_ENDPOINT,
-  DEFAULT_MODEL,
+  SessionGoneError,
+  MAX_SHOWN_TURNS,
+  type Conversation,
 } from "../../src/core/llm.js";
-import type { AiActionParams } from "../../src/core/llm.js";
 
-function okJson(obj: unknown, status = 200): Response {
-  return new Response(JSON.stringify(obj), {
-    status,
-    headers: { "content-type": "application/json" },
-  });
+interface Call { url: string; body: Record<string, unknown> }
+
+function fakeFetch(status: number, json: unknown, calls: Call[] = []): typeof fetch {
+  return (async (url: unknown, init?: RequestInit) => {
+    calls.push({ url: String(url), body: init?.body ? JSON.parse(String(init.body)) : {} });
+    return new Response(JSON.stringify(json), { status, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
 }
 
-function baseParams(overrides: Partial<AiActionParams> = {}): AiActionParams {
-  return {
-    mode: "summarize",
-    instruction: "Summarize this passage.",
-    windowText: "Some book passage text.",
-    source: "book",
-    model: DEFAULT_MODEL,
-    fetchImpl: vi.fn().mockResolvedValue(okJson({ text: "result" })),
-    ...overrides,
+const ANSWER = { text: "An answer.", session_id: "abc-123", model_used: "claude-sonnet-5-5", resume_command: "cd /x && claude --resume abc-123" };
+
+// A small in-memory localStorage: the unit tests run in Node.
+beforeEach(() => {
+  const store = new Map<string, string>();
+  (globalThis as { localStorage?: unknown }).localStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, v),
+    removeItem: (k: string) => void store.delete(k),
   };
-}
+});
 
-// ------------------------------------------------------------------
-// Default model
-// ------------------------------------------------------------------
+describe("runAiAction", () => {
+  it("starts a conversation: sends the passage and no session", async () => {
+    const calls: Call[] = [];
+    const answer = await runAiAction({ mode: "ask", instruction: "What is X?", windowText: "BODY", model: "sonnet", fetchImpl: fakeFetch(200, ANSWER, calls) });
+    expect(calls[0]!.url).toBe("/api/ai");
+    expect(calls[0]!.body).toEqual({ mode: "ask", instruction: "What is X?", window_text: "BODY", model: "sonnet", session_id: "", same_window: false });
+    expect(answer).toEqual({ text: "An answer.", sessionId: "abc-123", modelUsed: "claude-sonnet-5-5", resumeCommand: "cd /x && claude --resume abc-123" });
+  });
 
-describe("DEFAULT_MODEL", () => {
-  it("is the cheapest model (nano), not an expensive default", () => {
-    expect(DEFAULT_MODEL).toBe("gpt-5.4-nano");
+  it("continues a conversation on the same passage without sending the passage again", async () => {
+    const calls: Call[] = [];
+    await runAiAction({ mode: "ask", instruction: "And why?", windowText: "BODY", model: "opus", sessionId: "abc-123", sameWindow: true, fetchImpl: fakeFetch(200, ANSWER, calls) });
+    expect(calls[0]!.body).toMatchObject({ session_id: "abc-123", same_window: true, window_text: "", model: "opus" });
+  });
+
+  it("continues a conversation on a new passage with that passage", async () => {
+    const calls: Call[] = [];
+    await runAiAction({ mode: "summarize", instruction: "Summarise.", windowText: "OTHER", model: "sonnet", sessionId: "abc-123", sameWindow: false, fetchImpl: fakeFetch(200, ANSWER, calls) });
+    expect(calls[0]!.body).toMatchObject({ session_id: "abc-123", same_window: false, window_text: "OTHER" });
+  });
+
+  it("a new conversation always carries its passage, whatever sameWindow says", async () => {
+    const calls: Call[] = [];
+    await runAiAction({ mode: "ask", instruction: "Q", windowText: "BODY", model: "sonnet", sameWindow: true, fetchImpl: fakeFetch(200, ANSWER, calls) });
+    expect(calls[0]!.body).toMatchObject({ window_text: "BODY", same_window: false });
+  });
+
+  it("tells a conversation that is gone (410) from other failures", async () => {
+    const gone = runAiAction({ mode: "ask", instruction: "Q", windowText: "B", model: "sonnet", sessionId: "abc", fetchImpl: fakeFetch(410, { detail: "Clear it to start a new one." }) });
+    await expect(gone).rejects.toBeInstanceOf(SessionGoneError);
+    const failed = runAiAction({ mode: "ask", instruction: "Q", windowText: "B", model: "sonnet", fetchImpl: fakeFetch(502, { detail: "Not logged in" }) });
+    await expect(failed).rejects.toMatchObject({ name: "LlmApiError", status: 502 });
+    await expect(failed).rejects.toBeInstanceOf(LlmApiError);
+  });
+
+  it("refuses an answer with no text", async () => {
+    await expect(runAiAction({ mode: "ask", instruction: "Q", windowText: "B", model: "sonnet", fetchImpl: fakeFetch(200, { text: "", session_id: "abc" }) })).rejects.toThrow(/no answer/);
   });
 });
 
-// ------------------------------------------------------------------
-// runAiAction — request shape
-// ------------------------------------------------------------------
-
-describe("runAiAction — request", () => {
-  it("POSTs to the backend /api/ai proxy, not OpenAI directly", async () => {
-    const fetchImpl = vi.fn().mockResolvedValue(okJson({ text: "ok" }));
-    await runAiAction(baseParams({ fetchImpl }));
-    const [url, init] = fetchImpl.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe(AI_ENDPOINT);
-    expect(url).not.toContain("openai.com");
-    expect(init.method).toBe("POST");
+describe("loadAiStatus", () => {
+  it("gives readiness, the models and the default", async () => {
+    const status = await loadAiStatus(fakeFetch(200, { ready: true, models: [{ id: "sonnet", name: "Sonnet" }], default_model: "sonnet" }));
+    expect(status).toEqual({ ready: true, models: [{ id: "sonnet", name: "Sonnet" }], defaultModel: "sonnet" });
   });
 
-  it("NEVER sends an Authorization header from the browser", async () => {
-    const fetchImpl = vi.fn().mockResolvedValue(okJson({ text: "ok" }));
-    await runAiAction(baseParams({ fetchImpl }));
-    const [, init] = fetchImpl.mock.calls[0] as [string, RequestInit];
-    const headers = (init.headers ?? {}) as Record<string, string>;
-    expect(headers["authorization"]).toBeUndefined();
-    expect(headers["Authorization"]).toBeUndefined();
-  });
-
-  it("forwards mode, instruction, window_text, source and model in the body", async () => {
-    const fetchImpl = vi.fn().mockResolvedValue(okJson({ text: "ok" }));
-    await runAiAction(
-      baseParams({
-        mode: "ask",
-        instruction: "What is X?",
-        windowText: "passage",
-        source: "book",
-        model: "gpt-5.4-mini",
-        fetchImpl,
-      })
-    );
-    const [, init] = fetchImpl.mock.calls[0] as [string, RequestInit];
-    const body = JSON.parse(init.body as string);
-    expect(body).toMatchObject({
-      mode: "ask",
-      instruction: "What is X?",
-      window_text: "passage",
-      source: "book",
-      model: "gpt-5.4-mini",
-    });
+  it("counts a backend that fails as not ready", async () => {
+    expect((await loadAiStatus(fakeFetch(500, {}))).ready).toBe(false);
+    const broken = (async () => { throw new Error("offline"); }) as unknown as typeof fetch;
+    expect(await loadAiStatus(broken)).toEqual({ ready: false, models: [], defaultModel: "" });
   });
 });
 
-// ------------------------------------------------------------------
-// runAiAction — response + errors
-// ------------------------------------------------------------------
+describe("what the browser remembers", () => {
+  const conversation: Conversation = { sessionId: "abc", resumeCommand: "cd /x && claude --resume abc", turns: [{ ask: "Q", answer: "A" }], lastWindow: "BODY" };
 
-describe("runAiAction — response", () => {
-  it("returns the text field from the proxy", async () => {
-    const fetchImpl = vi.fn().mockResolvedValue(okJson({ text: "a summary" }));
-    expect(await runAiAction(baseParams({ fetchImpl }))).toBe("a summary");
+  it("keeps one conversation per book, until cleared", () => {
+    saveConversation("1", conversation);
+    expect(loadConversation("1")).toEqual(conversation);
+    expect(loadConversation("2")).toBeNull();
+    clearConversation("1");
+    expect(loadConversation("1")).toBeNull();
   });
 
-  it("throws MissingApiKeyError on 503 (server has no key)", async () => {
-    const fetchImpl = vi
-      .fn()
-      .mockResolvedValue(okJson({ detail: "No OpenAI API key configured" }, 503));
-    await expect(runAiAction(baseParams({ fetchImpl }))).rejects.toThrow(MissingApiKeyError);
+  it("shows only the latest turns of a long conversation", () => {
+    const turns = Array.from({ length: MAX_SHOWN_TURNS + 5 }, (_, i) => ({ ask: `Q${i}`, answer: `A${i}` }));
+    saveConversation("1", { ...conversation, turns });
+    const kept = loadConversation("1")!.turns;
+    expect(kept).toHaveLength(MAX_SHOWN_TURNS);
+    expect(kept.at(-1)).toEqual({ ask: `Q${MAX_SHOWN_TURNS + 4}`, answer: `A${MAX_SHOWN_TURNS + 4}` });
   });
 
-  it("throws LlmApiError carrying the status on other non-2xx", async () => {
-    const fetchImpl = vi.fn().mockResolvedValue(okJson({ detail: "Invalid API key" }, 401));
-    let caught: LlmApiError | null = null;
-    try {
-      await runAiAction(baseParams({ fetchImpl }));
-    } catch (e) {
-      if (e instanceof LlmApiError) caught = e;
-    }
-    expect(caught).not.toBeNull();
-    expect(caught!.status).toBe(401);
-    expect(caught!.message).toContain("Invalid API key");
+  it("ignores what it cannot read", () => {
+    localStorage.setItem("companion_conversation_1", "{not json");
+    expect(loadConversation("1")).toBeNull();
+    localStorage.setItem("companion_conversation_1", JSON.stringify({ turns: [] }));
+    expect(loadConversation("1")).toBeNull();
   });
 
-  it("throws LlmApiError on a 429 rate-limit", async () => {
-    const fetchImpl = vi.fn().mockResolvedValue(okJson({ detail: "Rate limit" }, 429));
-    await expect(runAiAction(baseParams({ fetchImpl }))).rejects.toThrow(LlmApiError);
-  });
-});
-
-// ------------------------------------------------------------------
-// loadKeyStatus
-// ------------------------------------------------------------------
-
-describe("loadKeyStatus", () => {
-  it("hits /api/ai/status and returns has_key", async () => {
-    const fetchImpl = vi.fn().mockResolvedValue(okJson({ has_key: true }));
-    expect(await loadKeyStatus(fetchImpl)).toBe(true);
-    expect((fetchImpl.mock.calls[0] as [string])[0]).toBe(AI_STATUS_ENDPOINT);
-  });
-
-  it("returns false when the server has no key", async () => {
-    const fetchImpl = vi.fn().mockResolvedValue(okJson({ has_key: false }));
-    expect(await loadKeyStatus(fetchImpl)).toBe(false);
-  });
-
-  it("returns false (never throws) when the request fails", async () => {
-    const fetchImpl = vi.fn().mockRejectedValue(new Error("network down"));
-    expect(await loadKeyStatus(fetchImpl)).toBe(false);
-  });
-});
-
-// ------------------------------------------------------------------
-// saveModel / loadModel
-// ------------------------------------------------------------------
-
-describe("saveModel / loadModel", () => {
-  let store: Map<string, string>;
-
-  beforeEach(() => {
-    store = new Map<string, string>();
-    vi.stubGlobal("localStorage", {
-      getItem: (k: string) => store.get(k) ?? null,
-      setItem: (k: string, v: string) => { store.set(k, v); },
-      removeItem: (k: string) => { store.delete(k); },
-    });
-  });
-
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  it("loadModel returns DEFAULT_MODEL (nano) when nothing is stored", () => {
-    expect(loadModel()).toBe(DEFAULT_MODEL);
-  });
-
-  it("round-trips a model name through localStorage", () => {
-    saveModel("gpt-5.5-pro");
-    expect(loadModel()).toBe("gpt-5.5-pro");
+  it("remembers the chosen model", () => {
+    expect(loadModel()).toBeNull();
+    saveModel("opus");
+    expect(loadModel()).toBe("opus");
   });
 });

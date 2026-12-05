@@ -9,6 +9,7 @@
  * Library.tsx to vanilla TS. (ADR-0010)
  */
 import { listBooks, uploadBook, deleteBook, coverUrl, type Book } from "../core/api.js";
+import { clearConversation } from "../core/llm.js";
 import { initTheme } from "./theme.js";
 
 export interface LibraryOptions {
@@ -127,6 +128,8 @@ export function initLibrary(opts: LibraryOptions): LibraryController {
     if (!window.confirm(`Delete "${book.title}"? This cannot be undone.`)) return;
     try {
       await deleteBook(book.id);
+      // A later book can get this id: its Companion conversation must not be this one.
+      clearConversation(String(book.id));
       await refresh();
     } catch (err) {
       setStatus(`<p class="library-error" role="alert">${escapeHtml(String(err))}</p>`);

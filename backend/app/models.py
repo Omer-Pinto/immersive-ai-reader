@@ -76,7 +76,7 @@ class NarrationPlanResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# AI companion (summarise / ask) — key stays server-side (ADR-0011)
+# AI companion (summarise / ask) — a Claude Code session (ADR-0012)
 # ---------------------------------------------------------------------------
 
 
@@ -84,18 +84,32 @@ class AiActionRequest(BaseModel):
     mode: str = Field(..., pattern="^(summarize|ask)$")
     instruction: str
     window_text: str = ""
-    source: str = Field("book", pattern="^(book|web|both)$")
     model: str
+    # The conversation to continue; empty starts a new one.
+    session_id: str = Field("", pattern="^[0-9a-fA-F-]{0,64}$")
+    # The passage is the one the previous question carried: it is not sent again.
+    same_window: bool = False
 
 
 class AiActionResponse(BaseModel):
     text: str
+    session_id: str
+    model_used: str
+    # What to type in a terminal to continue this conversation there.
+    resume_command: str
+
+
+class AiModel(BaseModel):
+    id: str
+    name: str
 
 
 class AiStatusResponse(BaseModel):
-    """Whether an OpenAI key is configured on the server (for UI status)."""
+    """Whether Claude Code is on this Mac and signed in, and the models to choose from."""
 
-    has_key: bool
+    ready: bool
+    models: list[AiModel]
+    default_model: str
 
 
 # ---------------------------------------------------------------------------

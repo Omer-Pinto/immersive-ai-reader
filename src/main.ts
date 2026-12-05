@@ -103,7 +103,7 @@ const readerView = await initReader(readerColumn, {
   },
 });
 
-initSummaryPanel({
+const companion = initSummaryPanel({
   container: appBody,
   reader: readerView.reader,
   view: {
@@ -155,6 +155,7 @@ async function openBook(book: Book): Promise<void> {
 
   // Bind narration to this book and resume the saved reading position.
   narration.setBook(book.id, book.page_count);
+  companion.setBook(String(book.id));
 
   // Parse the outline and supply chapter spans to the narration panel
   // (record chapter modes) and reader (chapter nav buttons).
@@ -177,6 +178,7 @@ async function openBook(book: Book): Promise<void> {
 
 function returnToLibrary(): void {
   narration.reset();
+  companion.setBook(null);
   currentBookId = null;
   hideBookTitle();
   app.hidden = true;
@@ -194,6 +196,7 @@ openInput?.addEventListener("change", () => {
   if (openInput.files?.[0]) {
     currentBookId = null;
     narration.reset();
+    companion.setBook("local");
     libraryView.hidden = true;
     app.hidden = false;
   }

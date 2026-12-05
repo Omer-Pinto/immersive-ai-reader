@@ -108,6 +108,9 @@
         min-width: 0;
         display: flex;
         flex-direction: column;
+        /* The column narrows when a side panel (Contents, AI Companion) opens:
+           the header below adapts to the column's width, not the window's. */
+        container: reader / inline-size;
       }
       /* ----------------------------------------------------------------
          Three-zone header layout
@@ -142,10 +145,10 @@
         align-items: center;
         gap: 0.38rem;
         min-width: 0;
-        /* Cap width so a long title never reaches the centered brand.
-           calc(50% - 170px) clears the absolutely-centered brand at normal
-           widths while keeping full normal-length titles visible. */
-        max-width: calc(50% - 170px);
+        /* Cap width so a long title never reaches the centered brand: half the
+           header, minus half the brand (~120px), minus the two icon buttons
+           and padding to this group's left (~115px), minus a small gap. */
+        max-width: calc(50% - 245px);
         overflow: hidden;
         flex-shrink: 1;
       }
@@ -172,6 +175,14 @@
         white-space: nowrap;
         min-width: 0;
         letter-spacing: -0.01em;
+      }
+
+      /* A narrow reader column (a side panel is open, or a small window): the
+         brand keeps only its logo and the "Currently opened book:" label goes,
+         so the book's title still has room and nothing overlaps. */
+      @container reader (max-width: 1000px) {
+        #app-name, #book-label { display: none; }
+        #book-label-group { max-width: calc(50% - 145px); }
       }
 
       /* ---- CENTER ZONE: app brand (icon + name) — visually centered ---- */
@@ -275,7 +286,9 @@
         flex: 1;
         min-height: 0;
         overflow-y: auto;
-        overflow-x: hidden;
+        /* A page wider than the column (a side panel is open) can be scrolled
+           sideways instead of being cut off. */
+        overflow-x: auto;
         background: var(--bg);
         position: relative;
       }
@@ -293,7 +306,9 @@
       #page-scroll {
         display: none;
         flex-direction: column;
-        align-items: center;
+        /* "safe": a page wider than the column starts at the left edge, so
+           its left side is never out of reach. */
+        align-items: safe center;
         padding: 1.5rem 1.5rem;
         gap: 1.5rem;
         /* Prevent the flex gap / padding between pages from being swept into

@@ -5,8 +5,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 echo "Starting backend on http://127.0.0.1:8200 ..."
-# Load OPENAI_API_KEY (and any other vars) from .env into the BACKEND process.
-# The key stays server-side; it is never exposed to the browser (ADR-0011).
+# Load any vars in .env into the BACKEND process. (The AI Companion needs none:
+# it uses Claude Code's own login on this Mac, ADR-0012.)
 set -a
 # shellcheck disable=SC1091
 [ -f "$ROOT/.env" ] && . "$ROOT/.env"

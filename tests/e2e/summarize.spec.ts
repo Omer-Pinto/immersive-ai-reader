@@ -1,14 +1,15 @@
 /**
  * E2E tests — Playwright tests for the unified AI panel.
  *
- * The OpenAI key lives on the SERVER (ADR-0011); the browser talks only to the
- * backend proxy. We stub /api/ai and /api/ai/status with page.route so no real
- * backend, key, or credits are required.
+ * The Companion's model is a Claude Code session on the backend's Mac
+ * (ADR-0012). We stub /api/ai and /api/ai/status with page.route so no real
+ * backend or Claude Code is required.
  *
  * Model (single box):
  *   - One textarea. Empty → summarise the current window; text → ask.
  *   - Window: Selected text (DEFAULT) | Page(s) from here.
- *   - Source: Book | Web | Both.
+ *   - Source: Book (Web | Both are disabled).
+ *   - One conversation per book: Run continues it, Clear starts over.
  *   - Page mode marks covered pages orange; Selected text uses the native
  *     blue highlight over the text layer (mirrored by a persistent overlay).
  *
@@ -25,17 +26,27 @@ const fixturePath = resolve(__dirname, "../fixtures/three-pages.pdf");
 
 const MOCK_RESULT = "This is a mocked AI response from the panel.";
 
-/**
- * Stub the backend AI proxy: /api/ai/status (key configured) and POST /api/ai
- * (canned answer). The OpenAI key lives on the SERVER (ADR-0011), so the browser
- * only ever talks to /api/* — there is no api.openai.com call to intercept.
- */
+const SESSION = "11111111-2222-3333-4444-555555555555";
+const RESUME = `cd /data/companion && claude --resume ${SESSION}`;
+const AI_STATUS = {
+  ready: true,
+  models: [
+    { id: "haiku", name: "Haiku · fastest" },
+    { id: "sonnet", name: "Sonnet · balanced" },
+    { id: "opus", name: "Opus · deeper" },
+    { id: "fable", name: "Fable · most capable" },
+  ],
+  default_model: "sonnet",
+};
+const AI_ANSWER = JSON.stringify({ text: MOCK_RESULT, session_id: SESSION, model_used: "claude-sonnet-5-5", resume_command: RESUME });
+
+/** Stub the backend: /api/ai/status (Claude Code ready) and POST /api/ai (canned answer). */
 async function stubAi(page: import("@playwright/test").Page): Promise<void> {
   await page.route("**/api/ai/status", (route) =>
-    route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ has_key: true }) })
+    route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(AI_STATUS) })
   );
   await page.route("**/api/ai", (route) =>
-    route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ text: MOCK_RESULT }) })
+    route.fulfill({ status: 200, contentType: "application/json", body: AI_ANSWER })
   );
 }
 
@@ -149,12 +160,12 @@ test.describe("AI panel — presence", () => {
     await expect(page.locator("#ai-mode-ask")).toHaveCount(0);
   });
 
-  test("key status shows the server has a key when configured", async ({
+  test("status shows Claude Code is signed in", async ({
     page,
   }) => {
     await page.goto("/");
     await expect(page.locator("#ai-key-status")).toHaveText(
-      "OpenAI key loaded on the server"
+      "Claude Code · signed in on this Mac"
     );
   });
 });
@@ -201,13 +212,14 @@ test.describe("AI panel — source & model", () => {
     await expect(page.locator("#ai-source-both")).toBeDisabled();
   });
 
-  test("model is a <select> defaulting to gpt-5.4-nano and persists across reload", async ({
+  test("model is a <select> of Claude models defaulting to sonnet and persists across reload", async ({
     page,
   }) => {
     const tag = await page.locator("#ai-model").evaluate((el) => el.tagName.toLowerCase());
     expect(tag).toBe("select");
-    await expect(page.locator("#ai-model")).toHaveValue("gpt-5.4-nano");
-    await page.locator("#ai-model").selectOption("gpt-5.4-mini");
+    await expect(page.locator("#ai-model")).toHaveValue("sonnet");
+    await expect(page.locator("#ai-model option")).toHaveCount(4);
+    await page.locator("#ai-model").selectOption("opus");
     await page.reload();
     // Re-open panel after reload
     await page.evaluate(() => {
@@ -215,7 +227,7 @@ test.describe("AI panel — source & model", () => {
       document.querySelector("#app")?.removeAttribute("hidden");
     });
     await openAiPanel(page);
-    await expect(page.locator("#ai-model")).toHaveValue("gpt-5.4-mini");
+    await expect(page.locator("#ai-model")).toHaveValue("opus");
   });
 });
 
@@ -231,15 +243,16 @@ test.describe("AI panel — Summarise + Book (mocked)", () => {
   test("empty box + Page window + Run summarises and shows the result", async ({ page }) => {
     await usePageWindow(page, 2);
     await page.locator("#ai-run-btn").click();
-    await expect(page.locator("#ai-result")).toHaveText(MOCK_RESULT, { timeout: 10_000 });
-    await expect(page.locator("#ai-status")).toHaveText("Done.");
+    await expect(page.locator(".ai-turn-answer").last()).toHaveText(MOCK_RESULT, { timeout: 10_000 });
+    await expect(page.locator("#ai-status")).toHaveText("Answered by claude-sonnet-5-5.");
+    await expect(page.locator(".ai-turn-ask")).toHaveText("Summarise pages 1–2");
     await expect(page.locator("#ai-run-btn")).toBeEnabled();
   });
 
   test("page-mode summarise marks the summarised pages in orange", async ({ page }) => {
     await usePageWindow(page, 2);
     await page.locator("#ai-run-btn").click();
-    await expect(page.locator("#ai-result")).toHaveText(MOCK_RESULT, { timeout: 10_000 });
+    await expect(page.locator(".ai-turn-answer").last()).toHaveText(MOCK_RESULT, { timeout: 10_000 });
     await expect(page.locator(".page-mark")).toHaveCount(2);
   });
 
@@ -263,54 +276,82 @@ test.describe("AI panel — Ask + Book (mocked)", () => {
     await usePageWindow(page, 2);
     await page.locator("#ai-question").fill("What is the main idea?");
     await page.locator("#ai-run-btn").click();
-    await expect(page.locator("#ai-result")).toHaveText(MOCK_RESULT, { timeout: 10_000 });
+    await expect(page.locator(".ai-turn-answer").last()).toHaveText(MOCK_RESULT, { timeout: 10_000 });
   });
 });
 
 // ------------------------------------------------------------------
-// Source behaviour
+// The conversation: one Claude Code session, continued until cleared
 // ------------------------------------------------------------------
 
-test.describe("AI panel — source behaviour", () => {
-  // The key + web_search wiring now lives in the backend (tests/test_ai.py).
-  // Here we assert the FRONTEND posts the right body to /api/ai and never to
-  // OpenAI directly (the browser has no key — ADR-0011).
+test.describe("AI panel — conversation", () => {
+  type Body = { session_id?: string; same_window?: boolean; window_text?: string; model?: string };
 
-  test("posts Book source (no web) to the /api/ai proxy, never to OpenAI", async ({ page }) => {
-    let capturedBody: Record<string, unknown> | null = null;
-    let openAiCalled = false;
-    await page.route("https://api.openai.com/**", (route) => {
-      openAiCalled = true;
-      return route.abort();
-    });
+  async function captureAi(page: import("@playwright/test").Page): Promise<Body[]> {
+    const bodies: Body[] = [];
     await page.route("**/api/ai", async (route) => {
-      capturedBody = JSON.parse(route.request().postData() ?? "{}") as Record<string, unknown>;
-      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ text: MOCK_RESULT }) });
+      bodies.push(JSON.parse(route.request().postData() ?? "{}") as Body);
+      await route.fulfill({ status: 200, contentType: "application/json", body: AI_ANSWER });
     });
+    return bodies;
+  }
 
+  test("the first Run starts a session; the next continues it without resending the passage", async ({ page }) => {
+    await openFixturePdf(page);
+    const bodies = await captureAi(page);
+    await usePageWindow(page, 1);
+
+    await expect(page.locator("#ai-clear-btn")).toBeDisabled();
+    await expect(page.locator("#ai-resume")).toBeHidden();
+
+    await page.locator("#ai-run-btn").click();
+    await expect(page.locator(".ai-turn")).toHaveCount(1, { timeout: 10_000 });
+    expect(bodies[0]!.session_id).toBe("");
+    expect(bodies[0]!.window_text).not.toBe("");
+
+    await page.locator("#ai-question").fill("And why?");
+    await page.locator("#ai-run-btn").click();
+    await expect(page.locator(".ai-turn")).toHaveCount(2, { timeout: 10_000 });
+    expect(bodies[1]!.session_id).toBe(SESSION);
+    expect(bodies[1]!.same_window).toBe(true);
+    expect(bodies[1]!.window_text).toBe("");
+    await expect(page.locator(".ai-turn-ask").last()).toHaveText("And why?");
+    await expect(page.locator("#ai-question")).toHaveValue("");
+  });
+
+  test("the command to continue in a terminal is shown after the first answer", async ({ page }) => {
     await openFixturePdf(page);
     await usePageWindow(page, 1);
     await page.locator("#ai-run-btn").click();
-    await expect(page.locator("#ai-result")).toHaveText(MOCK_RESULT, { timeout: 10_000 });
+    await expect(page.locator("#ai-resume-command")).toHaveValue(RESUME, { timeout: 10_000 });
+  });
 
-    expect(capturedBody!["source"]).toBe("book");
-    expect(openAiCalled).toBe(false);
+  test("Clear forgets the conversation: the next Run starts a new session", async ({ page }) => {
+    await openFixturePdf(page);
+    const bodies = await captureAi(page);
+    await usePageWindow(page, 1);
+    await page.locator("#ai-run-btn").click();
+    await expect(page.locator(".ai-turn")).toHaveCount(1, { timeout: 10_000 });
+
+    await page.locator("#ai-clear-btn").click();
+    await expect(page.locator(".ai-turn")).toHaveCount(0);
+    await expect(page.locator("#ai-resume")).toBeHidden();
+    await expect(page.locator("#ai-clear-btn")).toBeDisabled();
+
+    await page.locator("#ai-run-btn").click();
+    await expect(page.locator(".ai-turn")).toHaveCount(1, { timeout: 10_000 });
+    expect(bodies[1]!.session_id).toBe("");
+    expect(bodies[1]!.window_text).not.toBe("");
   });
 
   test("selected model is sent in the /api/ai request body", async ({ page }) => {
-    let capturedModel: string | undefined;
-    await page.route("**/api/ai", async (route) => {
-      const body = JSON.parse(route.request().postData() ?? "{}") as { model?: string };
-      capturedModel = body.model;
-      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ text: MOCK_RESULT }) });
-    });
-
     await openFixturePdf(page);
+    const bodies = await captureAi(page);
     await usePageWindow(page, 1);
-    await page.locator("#ai-model").selectOption("gpt-5.4-mini");
+    await page.locator("#ai-model").selectOption("opus");
     await page.locator("#ai-run-btn").click();
-    await expect(page.locator("#ai-result")).toHaveText(MOCK_RESULT, { timeout: 10_000 });
-    expect(capturedModel).toBe("gpt-5.4-mini");
+    await expect(page.locator(".ai-turn")).toHaveCount(1, { timeout: 10_000 });
+    expect(bodies[0]!.model).toBe("opus");
   });
 });
 
@@ -326,7 +367,7 @@ test.describe("AI panel — reading still works while panel is open", () => {
   test("clicking Next page still works while the AI panel is open", async ({ page }) => {
     await usePageWindow(page, 1);
     await page.locator("#ai-run-btn").click();
-    await expect(page.locator("#ai-result")).toHaveText(MOCK_RESULT, { timeout: 10_000 });
+    await expect(page.locator(".ai-turn-answer").last()).toHaveText(MOCK_RESULT, { timeout: 10_000 });
     await page.locator("#btn-next").click();
     await expect(page.locator("#page-indicator")).toHaveText("Page 2 of 3", { timeout: 10_000 });
   });

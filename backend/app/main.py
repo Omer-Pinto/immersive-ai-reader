@@ -5,12 +5,11 @@ from __future__ import annotations
 import hashlib
 import io
 import logging
-import os
 import shutil
 import sqlite3
 import threading
 from pathlib import Path
-from typing import Any, Callable
+from typing import Callable
 
 import numpy as np
 import pymupdf
@@ -19,12 +18,7 @@ logger = logging.getLogger(__name__)
 from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
 
-from .ai import (
-    OPENAI_RESPONSES_API_URL,
-    build_input,
-    build_request_body,
-    parse_output_text,
-)
+from . import ai as companion
 from .database import init_db
 from .extraction import extract_narration_text, extract_page_raw_text
 from .human_voice import VOICE_ID as OMER_VOICE
@@ -32,6 +26,7 @@ from .human_voice import HumanVoice
 from .models import (
     AiActionRequest,
     AiActionResponse,
+    AiModel,
     AiStatusResponse,
     BookResponse,
     ImportBookRequest,
@@ -113,42 +108,26 @@ def create_app(
     human_voice_dir: str | None = None,
     human_voice: HumanVoice | None = None,
     warm: bool = False,
-    openai_api_key: str | None = None,
-    ai_post: Callable[[dict[str, Any], str], tuple[int, dict[str, Any]]] | None = None,
+    companion_dir: str | None = None,
+    companion_ask: Callable[..., companion.Answer] | None = None,
+    companion_ready: Callable[[], bool] | None = None,
 ) -> FastAPI:
     if get_db is None:
         get_db = _make_default_db_factory()  # pragma: no cover
 
     _get_db = get_db  # local binding captured by closures below
 
-    # AI key: read from the OPENAI_API_KEY env var at request time (so it can be
-    # sourced into the server process), unless a fixed key is injected (tests).
-    # The key NEVER reaches the browser — that is the whole point of this proxy.
-    def _openai_key() -> str:
-        if openai_api_key is not None:
-            return openai_api_key.strip()
-        return os.environ.get("OPENAI_API_KEY", "").strip()
-
-    # The actual OpenAI HTTP call, injectable for tests. Returns (status, json).
-    def _default_ai_post(body: dict[str, Any], api_key: str) -> tuple[int, dict[str, Any]]:  # pragma: no cover
-        import httpx
-
-        resp = httpx.post(
-            OPENAI_RESPONSES_API_URL,
-            headers={
-                "content-type": "application/json",
-                "authorization": f"Bearer {api_key}",
-            },
-            json=body,
-            timeout=120.0,
-        )
-        try:
-            data = resp.json()
-        except Exception:
-            data = {}
-        return resp.status_code, data
-
-    _ai_post = ai_post if ai_post is not None else _default_ai_post
+    # AI Companion: a Claude Code session on this Mac (ADR-0012). The folder is
+    # where its sessions are started, so `claude --resume` finds them from there.
+    # The call and the "is it signed in" check are injectable for tests.
+    if companion_dir is not None:
+        _companion_dir = Path(companion_dir)
+    elif audio_cache_dir is not None:
+        _companion_dir = Path(audio_cache_dir).parent / "companion"
+    else:
+        _companion_dir = data_home() / "companion"
+    _companion_ask = companion_ask if companion_ask is not None else companion.ask
+    _companion_ready = companion_ready if companion_ready is not None else companion.logged_in
 
     # Resolved books storage directory
     _books_dir = Path(books_dir if books_dir is not None else DEFAULT_BOOKS_DIR)
@@ -1018,35 +997,38 @@ def create_app(
 
     @app.get("/ai/status", response_model=AiStatusResponse)
     def ai_status():
-        return AiStatusResponse(has_key=bool(_openai_key()))
+        return AiStatusResponse(
+            ready=_companion_ready(),
+            models=[AiModel(id=m, name=name) for m, name in companion.MODELS],
+            default_model=companion.DEFAULT_MODEL,
+        )
 
     @app.post("/ai", response_model=AiActionResponse)
     def ai_action(body: AiActionRequest):
-        api_key = _openai_key()
-        if not api_key:
+        if body.model not in companion.MODEL_IDS:
+            raise HTTPException(status_code=422, detail=f"Unknown model: {body.model}")
+        if not body.session_id and not body.window_text.strip():
+            raise HTTPException(status_code=422, detail="Nothing to read: the passage is empty.")
+        prompt = companion.build_prompt(
+            body.mode,  # type: ignore[arg-type]
+            body.instruction,
+            body.window_text,
+            same_window=bool(body.session_id) and body.same_window,
+        )
+        try:
+            answer = _companion_ask(prompt, body.model, _companion_dir, body.session_id or None)
+        except companion.SessionGone as exc:
             raise HTTPException(
-                status_code=503,
-                detail="No OpenAI API key configured on the server. Set OPENAI_API_KEY and restart.",
-            )
-
-        # Web-only with nothing to ask is a client error.
-        if body.source == "web" and not body.instruction.strip():
-            raise HTTPException(status_code=422, detail="Web source needs a question.")
-
-        input_text = build_input(body.mode, body.instruction, body.window_text, body.source)  # type: ignore[arg-type]
-        request_body = build_request_body(body.model, input_text, body.source)  # type: ignore[arg-type]
-
-        status, data = _ai_post(request_body, api_key)
-        if status >= 400:
-            detail = "OpenAI API error"
-            err = data.get("error") if isinstance(data, dict) else None
-            if isinstance(err, dict) and err.get("message"):
-                detail = err["message"]
-            raise HTTPException(status_code=status, detail=detail)
-
-        text = parse_output_text(data)
-        if text is None:
-            raise HTTPException(status_code=502, detail="OpenAI returned no parseable text.")
-        return AiActionResponse(text=text)
+                status_code=410,
+                detail="This conversation is no longer on this Mac. Clear it to start a new one.",
+            ) from exc
+        except companion.CompanionError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return AiActionResponse(
+            text=answer.text,
+            session_id=answer.session_id,
+            model_used=answer.model_used,
+            resume_command=companion.resume_command(_companion_dir, answer.session_id),
+        )
 
     return app
