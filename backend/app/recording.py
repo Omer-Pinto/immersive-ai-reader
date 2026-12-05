@@ -232,6 +232,15 @@ class RecordingRegistry:
         job.stop_event.set()
         return job
 
+    def forget_book(self, book_id: int) -> None:
+        """A book was deleted: stop its running jobs and remove its recordings."""
+        with self._lock:
+            for job in self._jobs.values():
+                if job.book_id == book_id:
+                    job.stop_event.set()
+        for path in self._recordings_dir.glob(f"narration-book{book_id}-p*.mp3"):
+            path.unlink(missing_ok=True)
+
     # ------------------------------------------------------------------
     # Worker
     # ------------------------------------------------------------------

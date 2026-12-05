@@ -16,6 +16,7 @@
 import type { Reader } from "../core/reader.js";
 import {
   getNarrationPlan,
+  getNarrationVoices,
   pageChunkUrl,
   startRecording,
   getRecordProgress,
@@ -131,6 +132,7 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
   const recordStopBtn = bar.querySelector<HTMLButtonElement>("#narrate-record-stop-btn")!;
   const recordScopeSel = bar.querySelector<HTMLSelectElement>("#narrate-record-scope")!;
   const whenPlaying = bar.querySelector<HTMLElement>("#narrate-when-playing")!;
+  const voiceSel = bar.querySelector<HTMLSelectElement>("#narrate-voice")!;
 
   // ---- Bound book ----
   let bookId: number | null = null;
@@ -143,6 +145,12 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
   // ---- Recording job state ----
   let recordJobId: string | null = null;
   let recordPollInterval: ReturnType<typeof setInterval> | null = null;
+
+  // ---- Voice ----
+  // The non-default voice to read in, or undefined for the default voice (whose
+  // requests carry no voice at all). The choice is remembered across visits.
+  let voice: string | undefined;
+  let hasVoiceChoice = false; // this Mac has more than one voice
 
   // ---- Narration state ----
   let status: Status = "idle";
@@ -190,6 +198,10 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     const recordRunning = recordJobId !== null;
     playBtn.textContent = playing ? "⏸ Pause" : "▶ Play";
     playBtn.disabled = bookId === null || recordRunning;
+    // The voice is chosen before Play: while a session runs the toggle steps
+    // aside, so the playing bar is laid out exactly as it always was.
+    voiceSel.hidden = !hasVoiceChoice || isActive;
+    voiceSel.disabled = recordRunning; // a recording keeps the voice it started in
     stopBtn.disabled = !active;
     prevBtn.disabled = !active || narratingPage <= 0;
     nextBtn.disabled = !active || narratingPage >= pageCount - 1;
@@ -330,7 +342,7 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     let jobId: string;
     try {
       // Backend uses 0-based pages; UI shows 1-based
-      const result = await startRecording(currentBookId, from - 1, to - 1);
+      const result = await startRecording(currentBookId, from - 1, to - 1, voice);
       jobId = result.jobId;
       recordJobId = jobId;
     } catch (err: unknown) {
@@ -430,7 +442,7 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
   // ------------------------------------------------------------------
 
   function expectedSrcSuffix(): string {
-    return pageChunkUrl(bookId!, narratingPage, currentChunk);
+    return pageChunkUrl(bookId!, narratingPage, currentChunk, voice);
   }
 
   function srcIsCurrent(): boolean {
@@ -439,7 +451,7 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
 
   function playChunk(i: number, auto: boolean): void {
     if (bookId === null) return;
-    const url = pageChunkUrl(bookId, narratingPage, i);
+    const url = pageChunkUrl(bookId, narratingPage, i, voice);
     if (!chunks[i]) chunks[i] = { url, duration: 0, ready: false };
     currentChunk = i;
     autoPlay = auto;
@@ -460,7 +472,7 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
       probeChunk(page, i + 1, token);
       return;
     }
-    const url = pageChunkUrl(bookId, page, i);
+    const url = pageChunkUrl(bookId, page, i, voice);
     chunks[i] = { url, duration: existing?.duration || 0, ready: false };
 
     const probe = new Audio();
@@ -651,6 +663,28 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     loadPage(Math.min(pageCount - 1, narratingPage + 1), true);
   });
 
+  // ---- Voice toggle: shown only when this Mac has more than one voice ----
+  const VOICE_KEY = "narration-voice";
+  let defaultVoiceId = "";
+  getNarrationVoices()
+    .then((voices) => {
+      if (voices.length < 2) return; // one voice: no toggle, the bar is as it was
+      defaultVoiceId = voices[0]!.id;
+      for (const v of voices) voiceSel.add(new Option(v.name, v.id));
+      let saved: string | null = null;
+      try { saved = localStorage.getItem(VOICE_KEY); } catch { /* storage blocked */ }
+      if (saved && voices.some((v) => v.id === saved)) voiceSel.value = saved;
+      voice = voiceSel.value === defaultVoiceId ? undefined : voiceSel.value;
+      hasVoiceChoice = true;
+      updateControls();
+    })
+    .catch(() => { /* backend without voices: default voice only */ });
+
+  voiceSel.addEventListener("change", () => {
+    voice = voiceSel.value === defaultVoiceId ? undefined : voiceSel.value;
+    try { localStorage.setItem(VOICE_KEY, voiceSel.value); } catch { /* storage blocked */ }
+  });
+
   rateSel.addEventListener("change", () => {
     playbackRate = parseFloat(rateSel.value);
     audio.playbackRate = playbackRate;
@@ -826,6 +860,7 @@ function buildBarHTML(): string {
 
       <!-- 2. Play/Pause — always visible, immediately after nav -->
       <button id="narrate-play" class="narrate-btn narrate-btn--primary" aria-label="Play narration" data-tip="Play / Pause">▶ Play</button>
+      <select id="narrate-voice" class="narrate-select" aria-label="Narration voice" data-tip="Voice" hidden></select>
 
       <!-- 3. Inline listen controls — hidden when idle, shown as inline-flex when active -->
       <span id="narrate-when-playing" hidden>

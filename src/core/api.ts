@@ -123,9 +123,28 @@ export async function getNarrationPlan(bookId: number, page: number): Promise<Na
   );
 }
 
-/** URL of chunk `i` (0-based) of a page's narration audio. Usable as <audio src>. */
-export function pageChunkUrl(bookId: number, page: number, i: number): string {
-  return `${BASE}/books/${bookId}/narration/chunk?page=${page}&i=${i}`;
+/** A voice that can read aloud. The first one the backend lists is the default. */
+export interface NarrationVoice {
+  id: string;
+  name: string;
+}
+
+/** The voices available on this Mac (always at least the default one). */
+export async function getNarrationVoices(): Promise<NarrationVoice[]> {
+  return handle<NarrationVoice[]>(await fetch(`${BASE}/narration/voices`));
+}
+
+/** `&voice=<id>` for a non-default voice; empty for the default, so its URLs stay as they were. */
+function voiceParam(voice?: string): string {
+  return voice ? `&voice=${encodeURIComponent(voice)}` : "";
+}
+
+/**
+ * URL of chunk `i` (0-based) of a page's narration audio. Usable as <audio src>.
+ * `voice` is a non-default voice id; omit it for the default voice.
+ */
+export function pageChunkUrl(bookId: number, page: number, i: number, voice?: string): string {
+  return `${BASE}/books/${bookId}/narration/chunk?page=${page}&i=${i}${voiceParam(voice)}`;
 }
 
 // ------------------------------------------------------------------
@@ -175,8 +194,9 @@ export async function startRecording(
   bookId: number,
   startPage: number,
   endPage: number,
+  voice?: string,
 ): Promise<StartRecordingResult> {
-  const url = `${BASE}/books/${bookId}/narration/record?start_page=${startPage}&end_page=${endPage}`;
+  const url = `${BASE}/books/${bookId}/narration/record?start_page=${startPage}&end_page=${endPage}${voiceParam(voice)}`;
   const res = await fetch(url, { method: "POST" });
   if (!res.ok) {
     let detail = res.statusText;

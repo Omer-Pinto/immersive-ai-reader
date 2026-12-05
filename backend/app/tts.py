@@ -25,6 +25,8 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
+from .paths import data_home
+
 # ---------------------------------------------------------------------------
 # Defaults — can be overridden via env vars or constructor args
 # ---------------------------------------------------------------------------
@@ -46,7 +48,7 @@ DEFAULT_VOICES_PATH = str(
 DEFAULT_CACHE_DIR = str(
     Path(os.environ.get(
         "AUDIO_CACHE_DIR",
-        str(Path.home() / ".immersive_reader" / "audio_cache"),
+        str(data_home() / "audio_cache"),
     ))
 )
 
@@ -182,6 +184,35 @@ CAPTION_VOICE = "af_sky"
 # reduced speed so code is read slowly and intelligibly.
 CODE_PSEUDO_VOICE = "code"
 CODE_SPEED = 1.0  # code reads at normal speed (same as prose)
+
+_SENTINEL_SILENCE_SAMPLES = {
+    _HEADING_PAUSE_SENTINEL: _HEADING_SILENCE_SAMPLES,
+    _CAPTION_PAUSE_SENTINEL: _CAPTION_SILENCE_SAMPLES,
+    _CODE_SKIP_PAUSE_SENTINEL: _CODE_SKIP_SILENCE_SAMPLES,
+}
+
+
+def silence_wav(samples: int) -> bytes:
+    """A WAV of *samples* zeros at 24 kHz."""
+    buf = io.BytesIO()
+    sf.write(buf, np.zeros(samples, dtype=np.float32), 24000, format="WAV")
+    return buf.getvalue()
+
+
+def sentinel_wav(chunk_text: str) -> bytes | None:
+    """The pause WAV for a silence-sentinel chunk, or None for a speech chunk.
+
+    Shared by every voice so pauses are identical whichever voice reads.
+    """
+    samples = _SENTINEL_SILENCE_SAMPLES.get(chunk_text)
+    return None if samples is None else silence_wav(samples)
+
+
+def speech_text(chunk_text: str) -> str:
+    """The words of a speech chunk, without its ``__VOICE:<id>||`` tag."""
+    m = _VOICE_TAG_RE.match(chunk_text)
+    return m.group(2) if m else chunk_text
+
 
 # Sentence-boundary split pattern: split after . ! ? or a newline.
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?\n])\s*")
@@ -569,8 +600,17 @@ class TTSService:
         ).hexdigest()
         return h
 
-    def _cache_path(self, key: str) -> Path:
-        return self._cache_dir / f"{key}.wav"
+    def _cache_path(self, key: str, cache_dir: Path | None = None) -> Path:
+        return (cache_dir or self._cache_dir) / f"{key}.wav"
+
+    @staticmethod
+    def _store(path: Path, data: bytes) -> None:
+        """Write a cache file.  A folder that is gone (its book was deleted
+        while this audio was being made) is not brought back."""
+        try:
+            path.write_bytes(data)
+        except FileNotFoundError:
+            pass
 
     def _synth_chunk(
         self,
@@ -697,7 +737,7 @@ class TTSService:
             self._chunk_list_cache[ckey] = chunks
         return chunks
 
-    def _synth_one_chunk_wav(self, chunk_text: str) -> bytes:
+    def _synth_one_chunk_wav(self, chunk_text: str, cache_dir: Path | None = None) -> bytes:
         """Synthesize a single chunk to WAV bytes, cached on disk by chunk text.
 
         This is the atomic unit of work for both the streaming per-chunk
@@ -720,18 +760,9 @@ class TTSService:
         serialized by _SYNTH_LOCK so only one synthesis runs at a time.
         """
         # Silence sentinels — return WAV of zeros, not cached to disk.
-        if chunk_text == _HEADING_PAUSE_SENTINEL:
-            buf = io.BytesIO()
-            sf.write(buf, np.zeros(_HEADING_SILENCE_SAMPLES, dtype=np.float32), 24000, format="WAV")
-            return buf.getvalue()
-        if chunk_text == _CAPTION_PAUSE_SENTINEL:
-            buf = io.BytesIO()
-            sf.write(buf, np.zeros(_CAPTION_SILENCE_SAMPLES, dtype=np.float32), 24000, format="WAV")
-            return buf.getvalue()
-        if chunk_text == _CODE_SKIP_PAUSE_SENTINEL:
-            buf = io.BytesIO()
-            sf.write(buf, np.zeros(_CODE_SKIP_SILENCE_SAMPLES, dtype=np.float32), 24000, format="WAV")
-            return buf.getvalue()
+        silence = sentinel_wav(chunk_text)
+        if silence is not None:
+            return silence
 
         # Resolve per-segment voice, speed, and actual prose text.
         # chunk_text may be "__VOICE:<voice_id>||<prose>" or plain prose.
@@ -757,7 +788,7 @@ class TTSService:
         key = hashlib.sha256(
             f"{chunk_text}||{self._lang}".encode("utf-8")
         ).hexdigest()
-        path = self._cache_path(key)
+        path = self._cache_path(key, cache_dir)
         if path.exists():
             return path.read_bytes()
 
@@ -778,7 +809,7 @@ class TTSService:
         buf = io.BytesIO()
         sf.write(buf, samples, 24000, format="WAV")  # Kokoro's fixed 24 kHz
         wav_bytes = buf.getvalue()
-        path.write_bytes(wav_bytes)
+        self._store(path, wav_bytes)
         return wav_bytes
 
     # ------------------------------------------------------------------
@@ -799,8 +830,15 @@ class TTSService:
         """Return how many chunks *text* splits into (for streaming clients)."""
         return len(self._chunks_for(text))
 
-    def synthesize_chunk(self, text: str, index: int) -> bytes:
+    def chunks(self, text: str) -> list[str]:
+        """The page's chunk texts (pause sentinels and voice tags included)."""
+        return list(self._chunks_for(text))
+
+    def synthesize_chunk(self, text: str, index: int, cache_dir: Path | None = None) -> bytes:
         """Return WAV bytes for chunk *index* of *text*'s page.
+
+        *cache_dir* is where the audio is kept (a book's own folder, so it
+        can be deleted with the book); default: the service's cache folder.
 
         Raises ``ValueError`` for empty text and ``IndexError`` for an
         out-of-range chunk index.
@@ -810,9 +848,9 @@ class TTSService:
         chunks = self._chunks_for(text)
         if index < 0 or index >= len(chunks):
             raise IndexError(f"chunk index {index} out of range (0–{len(chunks) - 1})")
-        return self._synth_one_chunk_wav(chunks[index])
+        return self._synth_one_chunk_wav(chunks[index], cache_dir)
 
-    def synthesize(self, text: str) -> bytes:
+    def synthesize(self, text: str, cache_dir: Path | None = None) -> bytes:
         """Convert a whole page of *text* to WAV bytes (cached).
 
         Used for instant replay of a fully-generated page and for tests.  The
@@ -829,7 +867,7 @@ class TTSService:
             raise ValueError("synthesize() called with empty or whitespace-only text")
 
         key = self._cache_key(text)
-        cached = self._cache_path(key)
+        cached = self._cache_path(key, cache_dir)
         if cached.exists():
             return cached.read_bytes()
 
@@ -838,7 +876,7 @@ class TTSService:
 
         sample_arrays: list[np.ndarray] = []
         for i, chunk_text in enumerate(chunks):
-            wav = self._synth_one_chunk_wav(chunk_text)
+            wav = self._synth_one_chunk_wav(chunk_text, cache_dir) if cache_dir else self._synth_one_chunk_wav(chunk_text)
             samples, _sr = sf.read(io.BytesIO(wav), dtype="float32")
             sample_arrays.append(samples)
             # Sentinel chunks already contain the full pause silence;
@@ -860,5 +898,5 @@ class TTSService:
         buf = io.BytesIO()
         sf.write(buf, combined, 24000, format="WAV")
         wav_bytes = buf.getvalue()
-        cached.write_bytes(wav_bytes)
+        self._store(cached, wav_bytes)
         return wav_bytes

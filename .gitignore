@@ -9,6 +9,7 @@ playwright-report
 
 # Backend (Python) + TTS model assets
 backend/.venv/
+backend/.venv-voice/
 __pycache__/
 .pytest_cache/
 *.onnx
@@ -20,3 +21,6 @@ __pycache__/
 
 # venv symlink in parallel worktrees (not just the dir)
 backend/.venv
+
+# A second instance's own data folder (IMMERSIVE_READER_HOME)
+.data/

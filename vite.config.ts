@@ -23,6 +23,9 @@ export default defineConfig({
   server: {
     port: DEV_PORT,
     strictPort: true,
+    // Default: this Mac only. VITE_HOST=<address> also serves another device
+    // (e.g. this Mac's Tailscale address).
+    host: process.env.VITE_HOST || undefined,
     // Proxy library + narration API to the FastAPI backend (see start.sh).
     // `/api/books/1/file` → `http://127.0.0.1:8200/books/1/file`.
     proxy: {

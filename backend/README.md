@@ -161,3 +161,16 @@ Returns `audio/wav` bytes.  First call generates via Kokoro TTS (voice
 `SHA-256(text || voice || lang)`.  Subsequent calls for the same section
 (or any section that produces the same cleaned text) return the cached file
 instantly with no re-generation.
+
+## Second voice: Omer (optional)
+
+The owner's own voice (Chatterbox copying a recording of him, as in Car Buddy). The toggle
+appears in the narration bar only when both of these are on the Mac:
+
+- its own Python environment (its packages clash with the reader's):
+  `uv venv --python 3.12 backend/.venv-voice && uv pip install --python backend/.venv-voice/bin/python -r backend/requirements-voice.txt`
+- the recording, read from Car Buddy's folder (`~/Library/Application Support/CarBuddy/ref-omer.wav`)
+  or from `OMER_VOICE_REF_AUDIO`.
+
+Code: `app/human_voice*.py`. Its audio is kept per book in `voice_omer/book_<id>/` (AAC .m4a),
+is never evicted, and is deleted with the book. `IMMERSIVE_READER_HOME` moves the whole data folder.

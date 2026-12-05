@@ -306,7 +306,7 @@ class TestRecordDownload:
         # Make synthesis slow enough that we can catch the running state.
         slow_event = __import__("threading").Event()
 
-        def _slow_synth(text: str) -> bytes:
+        def _slow_synth(text: str, cache_dir=None) -> bytes:
             slow_event.wait(timeout=5.0)
             return _make_wav()
 
@@ -362,7 +362,7 @@ class TestRecordStop:
         may_proceed = __import__("threading").Event()
         call_count: list[int] = [0]
 
-        def _gated_synth(text: str) -> bytes:
+        def _gated_synth(text: str, cache_dir=None) -> bytes:
             call_count[0] += 1
             wav = _make_wav()
             if call_count[0] == 1:

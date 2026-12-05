@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import logging
 import os
+import stat
 import threading
 from pathlib import Path
 
@@ -77,15 +78,15 @@ def evict_dir(
     directory:
         The directory to scan.  Non-existent directories are silently ignored.
     max_bytes:
-        Target maximum size in bytes.  Only regular files are counted/deleted;
-        subdirectories are ignored.
+        Target maximum size in bytes.  Regular files are counted/deleted, also
+        those in subdirectories (one per book); the folders themselves stay.
     protect:
         Set of absolute path strings that must never be deleted, regardless of
         their mtime.  Use this to protect in-flight recording output files.
 
     Algorithm
     ---------
-    1. Scan with ``os.scandir`` for a single stat call per entry (fast).
+    1. Walk the tree with one stat call per file.
     2. Filter to regular files only (skip dirs, symlinks to dirs, etc.).
     3. Sum total size.  If already <= max_bytes, return immediately.
     4. Sort by mtime ascending (oldest first).
@@ -106,15 +107,17 @@ def evict_dir(
         entries: list[tuple[float, int, str]] = []  # (mtime, size, path)
         total = 0
 
-        with os.scandir(directory) as it:
-            for entry in it:
+        # Audio is kept in one folder per book, so walk the whole tree.
+        for root, _dirs, names in os.walk(directory):
+            for name in names:
+                path = os.path.join(root, name)
                 try:
-                    st = entry.stat(follow_symlinks=False)
+                    st = os.stat(path, follow_symlinks=False)
                 except OSError:
                     continue
-                if not entry.is_file(follow_symlinks=False):
+                if not stat.S_ISREG(st.st_mode):
                     continue
-                entries.append((st.st_mtime, st.st_size, entry.path))
+                entries.append((st.st_mtime, st.st_size, path))
                 total += st.st_size
 
         if total <= max_bytes:

@@ -61,6 +61,13 @@ class SearchHit(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+class NarrationVoice(BaseModel):
+    """A voice that can read aloud: its id (sent as ?voice=) and its name in the app."""
+
+    id: str
+    name: str
+
+
 class NarrationPlanResponse(BaseModel):
     """How many audio chunks a page splits into, for streaming clients."""
 

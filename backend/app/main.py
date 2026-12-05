@@ -27,6 +27,8 @@ from .ai import (
 )
 from .database import init_db
 from .extraction import extract_narration_text, extract_page_raw_text
+from .human_voice import VOICE_ID as OMER_VOICE
+from .human_voice import HumanVoice
 from .models import (
     AiActionRequest,
     AiActionResponse,
@@ -34,6 +36,7 @@ from .models import (
     BookResponse,
     ImportBookRequest,
     NarrationPlanResponse,
+    NarrationVoice,
     NarrationTextResponse,
     PageNarrationTextResponse,
     PositionResponse,
@@ -49,16 +52,23 @@ from .sections import (
     get_section_by_sec_id,
     get_sections,
 )
+from .paths import data_home
 from .tts import DEFAULT_CACHE_DIR, TTSService
 
 # ---------------------------------------------------------------------------
 # Default paths (overridden in tests via dependency injection)
 # ---------------------------------------------------------------------------
 
-DEFAULT_DB_PATH = str(Path.home() / ".immersive_reader" / "library.db")
-DEFAULT_BOOKS_DIR = str(Path.home() / ".immersive_reader" / "books")
-DEFAULT_COVER_CACHE_DIR = str(Path.home() / ".immersive_reader" / "cover_cache")
-DEFAULT_RECORDINGS_DIR = str(Path.home() / ".immersive_reader" / "recordings")
+DEFAULT_DB_PATH = str(data_home() / "library.db")
+DEFAULT_BOOKS_DIR = str(data_home() / "books")
+DEFAULT_COVER_CACHE_DIR = str(data_home() / "cover_cache")
+DEFAULT_RECORDINGS_DIR = str(data_home() / "recordings")
+DEFAULT_HUMAN_VOICE_DIR = str(data_home() / "voice_omer")
+
+# The first voice's name in the app: its model's name.
+KOKORO_VOICE = "kokoro"
+# Making ahead in the owner's voice: the rest of the page being read and this many pages after it (about 5 minutes of listening).
+_AHEAD_PAGES = 2
 
 
 def _make_default_db_factory() -> Callable[[], sqlite3.Connection]:  # pragma: no cover
@@ -100,6 +110,8 @@ def create_app(
     books_dir: str | None = None,
     cover_cache_dir: str | None = None,
     recordings_dir: str | None = None,
+    human_voice_dir: str | None = None,
+    human_voice: HumanVoice | None = None,
     warm: bool = False,
     openai_api_key: str | None = None,
     ai_post: Callable[[dict[str, Any], str], tuple[int, dict[str, Any]]] | None = None,
@@ -157,6 +169,37 @@ def create_app(
         recordings_dir if recordings_dir is not None else DEFAULT_RECORDINGS_DIR
     )
     _rec_registry = RecordingRegistry(_recordings_dir, audio_cache_dir=_tts._cache_dir)
+
+    # The second voice (the owner's own). Its audio lives beside the first
+    # voice's: next to the audio cache unless told otherwise, so tests that
+    # give a temp audio folder never touch the real one.
+    def _book_exists(book_id: int) -> bool:
+        return _get_db().execute("SELECT 1 FROM books WHERE id = ?", (book_id,)).fetchone() is not None
+
+    if human_voice is not None:
+        _human = human_voice
+    else:
+        if human_voice_dir is not None:
+            _human_dir = Path(human_voice_dir)
+        elif audio_cache_dir is not None:
+            _human_dir = Path(audio_cache_dir).parent / "voice_omer"
+        else:
+            _human_dir = Path(DEFAULT_HUMAN_VOICE_DIR)
+        _human = HumanVoice(_human_dir, _book_exists)
+
+    def _kokoro_dir(book_id: int) -> Path:
+        """The first voice's audio of one book: its own folder, deleted with the book."""
+        folder = _tts._cache_dir / f"book_{book_id}"
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder
+
+    def _check_voice(voice: str) -> None:
+        if voice == KOKORO_VOICE:
+            return
+        if voice != OMER_VOICE:
+            raise HTTPException(status_code=422, detail=f"Unknown voice: {voice}")
+        if not _human.available():
+            raise HTTPException(status_code=503, detail="The Omer voice is not set up on this Mac.")
 
     app = FastAPI(title="Immersive Reader API", version="0.1.0")
 
@@ -354,7 +397,9 @@ def create_app(
 
     @app.delete("/books/{book_id}", status_code=204)
     def delete_book(book_id: int, db: sqlite3.Connection = Depends(_get_db)):
-        """Remove a book and its associated position/section rows.
+        """Remove a book, its position/section rows and everything the app
+        made for it: the narration audio of both voices, its recordings and its
+        cover thumbnail.
 
         Returns 204 on success, 404 if the book id is not found.
         Stored PDF files on disk are NOT removed (local-first: user owns files).
@@ -369,6 +414,12 @@ def create_app(
         db.execute("DELETE FROM positions WHERE book_id = ?", (book_id,))
         db.execute("DELETE FROM books WHERE id = ?", (book_id,))
         db.commit()
+
+        # After the row is gone: audio still being made finds no book and is dropped.
+        shutil.rmtree(_tts._cache_dir / f"book_{book_id}", ignore_errors=True)
+        _human.forget_book(book_id)
+        _rec_registry.forget_book(book_id)
+        (_cover_cache_dir / f"cover_{book_id}.png").unlink(missing_ok=True)
         return Response(status_code=204)
 
     # ------------------------------------------------------------------
@@ -584,7 +635,7 @@ def create_app(
                 detail="No narration text available for this section",
             )
 
-        wav_bytes = _tts.synthesize(text)
+        wav_bytes = _tts.synthesize(text, _kokoro_dir(book_id))
         return Response(content=wav_bytes, media_type="audio/wav")
 
     # ------------------------------------------------------------------
@@ -662,7 +713,7 @@ def create_app(
                 detail=f"No narration text available for page {page}",
             )
 
-        wav_bytes = _tts.synthesize(text)
+        wav_bytes = _tts.synthesize(text, _kokoro_dir(book_id))
         return Response(content=wav_bytes, media_type="audio/wav")
 
     # ------------------------------------------------------------------
@@ -676,6 +727,14 @@ def create_app(
     # remaining chunks while chunk 0 plays.  Synthesis is far faster than
     # playback, so later chunks are ready well before they are needed.
     # ------------------------------------------------------------------
+
+    @app.get("/narration/voices", response_model=list[NarrationVoice])
+    def narration_voices():
+        """The voices that can read on this Mac; the first is the default."""
+        voices = [NarrationVoice(id=KOKORO_VOICE, name="Kokoro")]
+        if _human.available():
+            voices.append(NarrationVoice(id=OMER_VOICE, name="Omer"))
+        return voices
 
     @app.get(
         "/books/{book_id}/narration/plan",
@@ -703,14 +762,17 @@ def create_app(
         book_id: int,
         page: int = Query(..., ge=0),
         i: int = Query(..., ge=0, description="0-based chunk index within the page"),
+        voice: str = Query(KOKORO_VOICE, description="kokoro or omer"),
         db: sqlite3.Connection = Depends(_get_db),
     ):
-        """Return WAV bytes for chunk *i* of a single 0-based page.
+        """Return the audio of chunk *i* of a single 0-based page (WAV; the
+        Omer voice gives AAC in .m4a).
 
-        Each chunk is cached individually, so the whole-page endpoint and repeat
-        requests reuse the same audio.  Returns 404 for an out-of-range chunk
-        index and 422 when the page has no narration text.
+        Each chunk is kept in its book's folder, so repeat requests reuse the
+        same audio.  Returns 404 for an out-of-range chunk index and 422 when
+        the page has no narration text.
         """
+        _check_voice(voice)
         pdf_path, page_count = _get_book_path_and_count(book_id, db)
         _validate_page(page, page_count)
 
@@ -720,8 +782,32 @@ def create_app(
                 status_code=422,
                 detail=f"No narration text available for page {page}",
             )
+        if voice == OMER_VOICE:
+            chunks = _tts.chunks(text)
+            if i >= len(chunks):
+                raise HTTPException(status_code=404, detail=f"chunk index {i} out of range (0–{len(chunks) - 1})")
+
+            def _ahead() -> list[tuple[int, str]]:
+                """What follows this chunk: the rest of its page, then the next page(s)."""
+                todo = [(book_id, c) for c in chunks[i + 1 :]]
+                for pg in range(page + 1, min(page + 1 + _AHEAD_PAGES, page_count)):
+                    pg_text = extract_narration_text(pdf_path, pg, pg)
+                    if pg_text.strip():
+                        todo += [(book_id, c) for c in _tts.chunks(pg_text)]
+                return todo
+
+            _human.make_ahead(_ahead)
+            try:
+                data, media = _human.chunk(book_id, chunks[i])
+            except LookupError as exc:  # the book was deleted while its audio was being made
+                raise HTTPException(status_code=404, detail="Book not found") from exc
+            except (RuntimeError, TimeoutError, OSError) as exc:
+                logger.exception("Omer voice failed on book %d page %d chunk %d", book_id, page, i)
+                raise HTTPException(status_code=503, detail=f"The Omer voice failed: {exc}") from exc
+            return Response(content=data, media_type=media)
+
         try:
-            wav_bytes = _tts.synthesize_chunk(text, i)
+            wav_bytes = _tts.synthesize_chunk(text, i, _kokoro_dir(book_id))
         except IndexError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         return Response(content=wav_bytes, media_type="audio/wav")
@@ -763,6 +849,7 @@ def create_app(
         book_id: int,
         start_page: int = Query(..., ge=0, description="0-based start page (inclusive)"),
         end_page: int = Query(..., ge=0, description="0-based end page (inclusive)"),
+        voice: str = Query(KOKORO_VOICE, description="kokoro or omer"),
         db: sqlite3.Connection = Depends(_get_db),
     ) -> RecordStartResponse:
         """Start a background recording job for pages [start_page, end_page].
@@ -770,6 +857,7 @@ def create_app(
         Returns immediately with a job_id.  Poll the progress endpoint to track
         completion.  start_page and end_page are 0-based inclusive.
         """
+        _check_voice(voice)
         pdf_path, page_count = _get_book_path_and_count(book_id, db)
         _validate_page(start_page, page_count)
         _validate_page(end_page, page_count)
@@ -780,7 +868,9 @@ def create_app(
             )
 
         def _synthesize_page(text: str) -> bytes:
-            return _tts.synthesize(text)
+            if voice == OMER_VOICE:
+                return _human.page_wav(book_id, _tts.chunks(text))
+            return _tts.synthesize(text, _kokoro_dir(book_id))
 
         job = _rec_registry.start_job(
             book_id=book_id,
