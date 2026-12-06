@@ -6,7 +6,9 @@ remembers what was asked and read before. The same session can be opened in a
 terminal with the command `resume_command` gives.
 
 Claude Code's own login on this Mac is used: no API key, nothing per call to
-configure. The session gets no tools (it only reads the passage it is sent).
+configure. The session is an ordinary Claude Code session: it has the owner's
+tools, MCP servers and skills, under his own permission settings (with no
+terminal to ask in, a tool his settings do not allow is refused).
 
 Prompt building and command building are pure functions, tested without
 running Claude Code.
@@ -43,8 +45,8 @@ SYSTEM_PROMPT = (
     "You are the AI Companion inside a PDF reading app. The reader sends you passages of the "
     "book they are reading, each with a request, over one continuing conversation. Answer from "
     "the passages and from this conversation; when they do not contain the answer, say so and "
-    "then answer from what you know, marked as such. You have no tools here. Write plain text "
-    "only, no Markdown (the app shows your answer as it is). Be concise."
+    "then answer from what you know, marked as such. Write plain text only, no Markdown (the app "
+    "shows your answer as it is). Be concise."
 )
 
 # Only these: the rest of the owner's environment is his settings and stays.
@@ -87,8 +89,6 @@ def build_command(model: str, session_id: str | None = None, claude: str = "clau
     """The prompt goes in on stdin: a passage of many pages is too long for an argument."""
     cmd = [
         claude, "-p", "--output-format", "json", "--model", model,
-        "--tools", "",  # no tools: it answers from the passage
-        "--strict-mcp-config", "--disable-slash-commands",  # none of the owner's MCP servers or skills: a faster start
         "--append-system-prompt", SYSTEM_PROMPT,
     ]
     if session_id:

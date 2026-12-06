@@ -9,7 +9,7 @@ Shape (`backend/app/ai.py`, `src/core/llm.ts`, `src/render/summary-panel.ts`):
 - **One conversation per book**, remembered by the browser. **Clear** forgets it; the next Run starts a new session.
 - The panel shows `cd <folder> && claude --resume <id>`, so the same conversation can be continued in a terminal. Sessions are started in `<data folder>/companion`, because Claude Code finds a session only from the folder it was started in.
 - Models are Claude Code's aliases (haiku, sonnet, opus, fable): each is the newest of its family that the login can use. Claude Code has no command that lists models.
-- The session gets **no tools** and none of the owner's MCP servers or skills: it answers from the passage it is sent, and starts in about 2 seconds.
+- The session is an **ordinary Claude Code session**: the owner's tools, MCP servers and skills, under his own permission settings. There is no terminal to ask in, so a tool his settings do not allow is refused (permissions are not bypassed).
 
 Still true: opt-in per action (ADR-0003), nothing secret in the browser.
 

@@ -30,7 +30,7 @@ def test_prompt_does_not_send_the_same_passage_again() -> None:
 def test_command_resumes_only_when_there_is_a_session() -> None:
     first = ai.build_command("sonnet")
     assert "--resume" not in first and first[first.index("--model") + 1] == "sonnet"
-    assert first[first.index("--tools") + 1] == ""  # no tools
+    assert "--tools" not in first  # an ordinary session: the owner's tools, under his permission settings
     later = ai.build_command("opus", "abc-123")
     assert later[later.index("--resume") + 1] == "abc-123"
 
