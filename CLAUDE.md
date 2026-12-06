@@ -18,7 +18,7 @@ A web app that **accompanies** you through long technical PDFs (books + articles
 
 **a. In the CLI: be punctual and to-the-point.** Say what you did / are about to do in the fewest clear lines — lead with the decision or result. Do **not** post a wall of text after every tool/agent loop: it creates fatigue and buries the one line the user needs to catch a wrong move before it happens. Terse, not cryptic — short enough to read, complete enough to act on. **Avoid heavy technical jargon, and don't write in a way that assumes the reader knows every detail of the code.** When technical detail is genuinely needed, lead with a plain-language summary anyone can follow, then put the specifics separately under a line like *"More notes for the implementing agent: …"*.
 
-**b. In markdown docs (`open_issues.md`, handoffs, ADRs, …): keep them short.** No walls of text. A doc that runs hundreds of lines and gets rewritten every commit is unreadable, un-maintainable, and wastes tokens for nothing. Write only what a human will actually read; reference other files by path instead of duplicating them; favor a few tight lines over paragraphs.
+**b. In markdown docs (handoffs, ADRs, …) and GitHub issues: keep them short.** No walls of text. A doc that runs hundreds of lines and gets rewritten every commit is unreadable, un-maintainable, and wastes tokens for nothing. Write only what a human will actually read; reference other files by path instead of duplicating them; favor a few tight lines over paragraphs.
 
 ## Architecture & running
 
@@ -30,19 +30,19 @@ Run both with **`./start.sh`** (backend in background + Vite in foreground). Bac
 
 ## Parallel multi-agent workflow (how we ship batches of fixes)
 
-The task list lives in **`open_issues.md`** (repo root): a running, numbered list of features/bugs with `[ ]` open / `[~]` in-progress / `[x]` done. The user appends to it; it is the source of truth for what to do.
+The task list lives in **GitHub Issues** (`gh issue list`). It is the source of truth for what is open; the old `open_issues.md` file is retired.
 
 To execute a batch, use **git worktrees + parallel expert sub-agents** against a **designated integration branch** (the "test main" the user picks, e.g. `enhance_reader`), kept separate from `master`/6060:
 
 1. **Integration branch in its own worktree**, created OUTSIDE the repo (sibling dir) so `master`/6060 stays untouched. Run it on **dedicated ports (never 6060/8200)** via `./start-instance.sh <BACKEND_PORT> <FRONTEND_PORT>` (vite.config reads `VITE_PORT`/`VITE_API_TARGET`; the kokoro model path is wired by that script). Convention so far: integration on **6160/8260**.
 2. **One feature worktree per independent task**, branched off the integration branch, assigned to an **expert sub-agent** (`typescript-pro`, `python-pro`, `ui-designer`, …). Split tasks so **no two agents touch the same file** — that's the only hard constraint for safe parallelism.
 3. As each agent finishes: merge its branch into the integration branch, **gate it** (`npm run build`, `npm test`, backend `pytest -m "not slow"`), then **verify the REAL behavior in a browser** (Playwright/MCP) — do NOT trust green tests or UI numbers (e.g. the narration seek-bar value lied; verify the actual audio). Prune the feature worktree (keep the branch).
-4. Keep `open_issues.md` **canonical on `master`** (update statuses there; don't let agents edit it).
+4. Update the GitHub issue yourself when work lands (comment / close); don't let sub-agents open or close issues.
 5. **Merging the integration branch → `master` is the USER's decision, never the model's.** Each round merges a large amount of content; the user must test it on the integration port and **explicitly approve** before anything lands on `master`. Do NOT merge to `master` on your own judgement, no matter how green the tests are — wait for an explicit "merge it" / "approved". Until then, keep work on the integration branch and 6060 untouched.
 
 Gotchas learned the hard way: kill instances by **exact port** (`lsof -ti tcp:PORT | xargs kill`), never broad `pkill` (it killed the user's 6060); sub-agents sometimes claim they committed but didn't — verify with `git log`; `git add -A` can stage the `backend/.venv` symlink (gitignored); the running app can stop on its own when a background session ends — if 6060 goes dark, just restart it with `./start.sh` (or `./start-instance.sh <backend_port> <frontend_port>` for a non-default port).
 
-**Deferred standalone experiments** (own branch, off `master`, NOT mixed into round work) are tracked in `open_issues.md`: **#31** (code-narration rework) and **#32** (Web Audio seek rewrite). Don't start them unless asked.
+**Parked, needs the owner's decisions first:** the chapter-timeline narration rebuild (GitHub issue #1). Don't start it unless asked.
 
 To kick off a new batch, tell the agent: *"spawn worktrees as in CLAUDE.md with `<branch>` as the integration branch to merge into."*
 
@@ -50,7 +50,7 @@ To kick off a new batch, tell the agent: *"spawn worktrees as in CLAUDE.md with 
 
 ### Issue tracker
 
-Issues/PRDs live as local markdown under `.scratch/<feature>/`. See `docs/agents/issue-tracker.md`.
+GitHub Issues on this repo (`gh issue …`). See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 

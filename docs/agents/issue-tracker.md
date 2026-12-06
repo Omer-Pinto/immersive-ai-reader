@@ -1,19 +1,8 @@
-# Issue tracker: Local Markdown
+# Issue tracker: GitHub Issues
 
-Issues and PRDs for this repo live as markdown files in `.scratch/`.
+Bugs and features for this repo live in GitHub Issues (`gh issue list`, `gh issue view N`, `gh issue create`).
 
-## Conventions
-
-- One feature per directory: `.scratch/<feature-slug>/`
-- The PRD is `.scratch/<feature-slug>/PRD.md`
-- Implementation issues are `.scratch/<feature-slug>/issues/<NN>-<slug>.md`, numbered from `01`
-- Triage state is recorded as a `Status:` line near the top of each issue file (see `triage-labels.md` for the role strings)
-- Comments and conversation history append to the bottom of the file under a `## Comments` heading
-
-## When a skill says "publish to the issue tracker"
-
-Create a new file under `.scratch/<feature-slug>/` (creating the directory if needed).
-
-## When a skill says "fetch the relevant ticket"
-
-Read the file at the referenced path. The user will normally pass the path or the issue number directly.
+- Write an issue for a reader who has not read the code: what the reader of the app experiences, then the recommendation; code pointers go last, under "More notes for the implementing agent".
+- When a skill says "publish to the issue tracker": `gh issue create`. "Fetch the relevant ticket": `gh issue view N`.
+- Triage state is a label (see `triage-labels.md` for the role strings).
+- PRDs and working notes for a feature may still live under `.scratch/<feature-slug>/`; the issue links to them.
