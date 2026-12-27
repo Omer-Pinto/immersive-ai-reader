@@ -10,6 +10,7 @@ import sqlite3
 import threading
 from pathlib import Path
 from typing import Callable
+from urllib.parse import quote
 
 import numpy as np
 import pymupdf
@@ -425,7 +426,11 @@ def create_app(
         return StreamingResponse(
             _iter_pdf(),
             media_type="application/pdf",
-            headers={"Content-Disposition": f'inline; filename="{pdf_path.name}"'},
+            # RFC 5987 form: a header can only carry Latin-1, and book file names
+            # often hold other characters (e.g. the curly quote in "O’Reilly").
+            headers={
+                "Content-Disposition": f"inline; filename*=UTF-8''{quote(pdf_path.name)}"
+            },
         )
 
     # ------------------------------------------------------------------
