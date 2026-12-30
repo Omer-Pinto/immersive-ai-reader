@@ -168,11 +168,15 @@ test.describe("Reader — layout invariants (regression)", () => {
     });
   });
 
-  test("toolbar (header + nav) stays within the viewport after a Document loads", async ({
+  // The page-navigation buttons used to sit in their own <nav> row; the app now
+  // moves them into the control bar (#narration-bar) and removes the <nav>.
+  test("toolbar (header + control bar) stays within the viewport after a Document loads", async ({
     page,
   }) => {
     const viewportH = page.viewportSize()!.height;
-    for (const sel of ["header", "nav"]) {
+    // The navigation buttons must really be inside the bar we measure.
+    await expect(page.locator("#narration-bar #btn-next")).toBeVisible();
+    for (const sel of ["header", "#narration-bar"]) {
       const box = await page.locator(sel).boundingBox();
       expect(box, `${sel} should have a box`).not.toBeNull();
       // Was the bug: header.y === -131 (pushed off the top).
@@ -184,10 +188,13 @@ test.describe("Reader — layout invariants (regression)", () => {
   test("the page area sits BELOW the toolbar, not under it", async ({
     page,
   }) => {
-    const nav = (await page.locator("nav").boundingBox())!;
+    const header = (await page.locator("header").boundingBox())!;
+    const bar = (await page.locator("#narration-bar").boundingBox())!;
     const container = (await page.locator("#canvas-container").boundingBox())!;
-    // The scroll container must start at or below the bottom of the nav.
-    expect(container.y).toBeGreaterThanOrEqual(nav.y + nav.height - 1);
+    // The control bar sits below the header, and the scroll container must
+    // start at or below the bottom of the control bar.
+    expect(bar.y).toBeGreaterThanOrEqual(header.y + header.height - 1);
+    expect(container.y).toBeGreaterThanOrEqual(bar.y + bar.height - 1);
   });
 
   test("scroll container is capped to the viewport and actually scrollable", async ({

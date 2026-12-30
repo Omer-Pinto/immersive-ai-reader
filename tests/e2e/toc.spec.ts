@@ -44,6 +44,20 @@ async function showReader(page: import("@playwright/test").Page): Promise<void> 
   });
 }
 
+/**
+ * Open the children of the entry that targets `tocPage` by clicking its
+ * expand arrow (child entries are collapsed until their parent is opened).
+ */
+async function expandEntry(
+  page: import("@playwright/test").Page,
+  tocPage: number
+): Promise<void> {
+  await page
+    .locator(".toc-row", { has: page.locator(`[data-toc-page="${tocPage}"]`) })
+    .locator(".toc-toggle")
+    .click();
+}
+
 // ------------------------------------------------------------------
 // TOC button presence
 // ------------------------------------------------------------------
@@ -129,7 +143,8 @@ test.describe("TOC sidebar — outline PDF (outline.pdf)", () => {
 
   test("renders top-level TOC entries from the outline", async ({ page }) => {
     // Should have at least 2 top-level entries (Part I and Part II)
-    const topEntries = page.locator(".toc-list--root > .toc-item > .toc-entry");
+    // Each entry sits in a row next to its expand/collapse arrow.
+    const topEntries = page.locator(".toc-list--root > .toc-item > .toc-row > .toc-entry");
     await expect(topEntries).toHaveCount(2);
     await expect(topEntries.first()).toContainText("Part I");
     await expect(topEntries.nth(1)).toContainText("Part II");
@@ -162,7 +177,16 @@ test.describe("TOC sidebar — outline PDF (outline.pdf)", () => {
     });
   });
 
+  test("nested entries start collapsed and the arrow opens them", async ({ page }) => {
+    const ch3 = page.locator('[data-toc-page="6"]');
+    await expect(ch3).toBeHidden();
+    await expandEntry(page, 5);
+    await expect(ch3).toBeVisible();
+  });
+
   test("clicking a nested entry jumps to the correct page", async ({ page }) => {
+    // Chapters start collapsed under their part: open "Part II" (page 5) first.
+    await expandEntry(page, 5);
     // Click "Chapter 3: Deep Dive" which targets page 6
     const ch3 = page.locator('[data-toc-page="6"]');
     await ch3.click();
@@ -174,6 +198,8 @@ test.describe("TOC sidebar — outline PDF (outline.pdf)", () => {
   test("clicking a TOC entry scrolls its page slot into view", async ({
     page,
   }) => {
+    // Chapters start collapsed under their part: open "Part II" (page 5) first.
+    await expandEntry(page, 5);
     // Click "Chapter 4: Conclusion" → page 7
     const ch4 = page.locator('[data-toc-page="7"]');
     await ch4.click();
@@ -185,9 +211,11 @@ test.describe("TOC sidebar — outline PDF (outline.pdf)", () => {
     await expect(page7Slot).toBeInViewport({ ratio: 0.1, timeout: 8_000 });
   });
 
-  test("clicking 'Part I' then 'Chapter 2' navigates to page 4", async ({
+  test("clicking 'Chapter 1' then 'Chapter 2' navigates to page 4", async ({
     page,
   }) => {
+    // Chapters start collapsed under their part: open "Part I" (page 2) first.
+    await expandEntry(page, 2);
     await page.locator('[data-toc-page="3"]').click();
     await expect(page.locator("#page-indicator")).toHaveText("Page 3 of 7", {
       timeout: 10_000,
@@ -243,7 +271,12 @@ test.describe("TOC sidebar — layout invariants", () => {
   });
 
   test("AI panel is still visible with TOC open", async ({ page }) => {
+    // The AI panel is closed by default; open it, then open Contents.
+    await page.locator("#btn-ai-toggle").click();
+    await expect(page.locator("#ai-panel")).toHaveClass(/ai-panel--open/);
     await page.locator("#btn-toc-toggle").click();
+    await expect(page.locator("#toc-panel")).toHaveClass(/toc-panel--open/);
     await expect(page.locator("#ai-panel")).toBeVisible();
+    await expect(page.locator("#ai-panel")).toBeInViewport();
   });
 });

@@ -32,6 +32,8 @@ export interface Position {
 export interface NarrationPlan {
   page: number;
   chunk_count: number;
+  /** Seconds of each chunk already made by the server; null = not made yet. */
+  durations?: (number | null)[];
 }
 
 // ------------------------------------------------------------------
@@ -133,9 +135,9 @@ export async function setPosition(bookId: number, page: number): Promise<void> {
 // ------------------------------------------------------------------
 
 /** Number of audio chunks for a page. Throws (422) when the page has no text. */
-export async function getNarrationPlan(bookId: number, page: number): Promise<NarrationPlan> {
+export async function getNarrationPlan(bookId: number, page: number, voice?: string): Promise<NarrationPlan> {
   return handle<NarrationPlan>(
-    await fetch(`${BASE}/books/${bookId}/narration/plan?page=${page}`)
+    await fetch(`${BASE}/books/${bookId}/narration/plan?page=${page}${voiceParam(voice)}`)
   );
 }
 

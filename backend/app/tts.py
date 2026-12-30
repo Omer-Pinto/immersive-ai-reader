@@ -878,6 +878,19 @@ class TTSService:
         """
         self.synthesize("Ready.")
 
+    def chunk_seconds(self, chunk_text: str, cache_dir: Path | None = None) -> float | None:
+        """Length in seconds of a chunk whose sound is already made; None when
+        it still has to be made. A pause chunk's length is always known."""
+        pause = _SENTINEL_SILENCE_SAMPLES.get(chunk_text)
+        if pause is not None:
+            return pause / 24000
+        key = hashlib.sha256(f"{chunk_text}||{self._lang}".encode("utf-8")).hexdigest()
+        path = self._cache_path(key, cache_dir)
+        try:
+            return float(sf.info(str(path)).duration) if path.exists() else None
+        except Exception:
+            return None
+
     def plan(self, text: str) -> int:
         """Return how many chunks *text* splits into (for streaming clients)."""
         return len(self._chunks_for(text))

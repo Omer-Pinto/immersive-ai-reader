@@ -76,9 +76,31 @@ async function stubBackend(page: Page, savedPage = 0): Promise<void> {
     route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ page: 0, chunk_count: 2 }) })
   );
 
-  await page.route("**/api/books/1/narration/chunk**", (route) =>
-    route.fulfill({ status: 200, contentType: "audio/wav", body: wav30s })
-  );
+  // Answer byte-range requests like the real server does. Without this the
+  // browser treats the audio as not seekable, so every seek snaps back to 0
+  // and the relative-seek tests cannot tell a working seek from a broken one.
+  await page.route("**/api/books/1/narration/chunk**", (route) => {
+    const range = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers()["range"] ?? "");
+    if (!range) {
+      return route.fulfill({
+        status: 200,
+        contentType: "audio/wav",
+        headers: { "Accept-Ranges": "bytes" },
+        body: wav30s,
+      });
+    }
+    const start = Number(range[1]);
+    const end = range[2] ? Math.min(Number(range[2]), wav30s.length - 1) : wav30s.length - 1;
+    return route.fulfill({
+      status: 206,
+      contentType: "audio/wav",
+      headers: {
+        "Accept-Ranges": "bytes",
+        "Content-Range": `bytes ${start}-${end}/${wav30s.length}`,
+      },
+      body: wav30s.subarray(start, end + 1),
+    });
+  });
 
   // Sections for record chapter modes — a simple 3-section book (0-based pages).
   await page.route("**/api/books/1/sections", (route) =>
@@ -195,9 +217,8 @@ test.describe("Issue #16a — relative seek accumulates correctly", () => {
     console.log(`State: status=${statusText}, seekDisabled=${seekDisabled}, duration=${durationNow}`);
 
     // Seek from 0: first +10 → 10, second +10 → 20.
-    // Read IMMEDIATELY after click (before timeupdate can overwrite the committed value).
-    // This tests the synchronous state-machine update, not audio playback position
-    // (headless Chromium doesn't always seek WAV audio correctly via stub responses).
+    // The app computes each jump from the audio element's real position, so the
+    // stub serves the audio with byte ranges (see stubBackend) to make it seekable.
     const { v: before, t: t0 } = await getSeekValue();
     await page.locator('button[aria-label="Seek forward 10 seconds"]').click();
     const { v: after1, t: t1 } = await getSeekValue();
@@ -257,6 +278,9 @@ test.describe("Issue #16b — record range defaults to current reader page", () 
 
   test("record inputs do NOT change once user has edited them", async ({ page }) => {
     await openBook(page);
+    // The record controls live in a popover that is closed until Record is clicked.
+    await page.locator("#narrate-record-trigger").click();
+    await expect(page.locator("#narrate-record-popover")).toBeVisible();
     // User edits the record-from field
     await page.locator("#narrate-record-scope").selectOption("range");
     await page.locator("#narrate-record-from").fill("1");

@@ -606,7 +606,7 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     while (id !== null && id === bookId && token === loadToken && page < pageCount && budget > 0) {
       let count = 0;
       try {
-        count = (await getNarrationPlan(id, page)).chunk_count;
+        count = (await getNarrationPlan(id, page, voice)).chunk_count;
       } catch (err: unknown) {
         if (!String(err).includes("422")) return; // not "a page with no text": stop quietly
       }
@@ -654,7 +654,8 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     setElapsed(0);
     durationEl.textContent = "0:00";
 
-    getNarrationPlan(bookId, page)
+    const id = bookId;
+    getNarrationPlan(id, page, voice)
       .then((plan) => {
         if (token !== loadToken) return;
         chunkCount = plan.chunk_count;
@@ -662,6 +663,14 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
           advancePastEmptyPage(page);
           return;
         }
+        // Parts the server has already made come with their length, so a made
+        // page shows its full length from the first second.
+        (plan.durations ?? []).forEach((d, i) => {
+          if (typeof d === "number" && d > 0 && i < chunkCount) {
+            chunks[i] = { url: pageChunkUrl(id, page, i, voice), duration: d, ready: true };
+          }
+        });
+        recomputeDuration();
         if (startAt && startAt.chunk < chunkCount) {
           // Pick up inside the page: the earlier parts are probed too, so the
           // time bar knows how long they are.

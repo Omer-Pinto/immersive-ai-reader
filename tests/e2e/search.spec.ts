@@ -108,12 +108,19 @@ test.describe("Search bar — presence", () => {
     await expect(page.locator("#search-next")).toBeDisabled();
   });
 
-  test("search bar is inside the header", async ({ page }) => {
+  // The find bar used to live in the header; it is now its own row inside the
+  // reader column, directly above the reading area (so it never covers the
+  // side panels).
+  test("search bar is its own row in the reader column, right above the page area", async ({
+    page,
+  }) => {
     await page.goto("/");
-    const searchBarParent = await page
-      .locator("#search-bar")
-      .evaluate((el) => el.parentElement?.tagName.toLowerCase());
-    expect(searchBarParent).toBe("header");
+    const placement = await page.locator("#search-bar").evaluate((el) => ({
+      parentId: el.parentElement?.id,
+      nextId: el.nextElementSibling?.id,
+    }));
+    expect(placement.parentId).toBe("reader-column");
+    expect(placement.nextId).toBe("canvas-container");
   });
 });
 
@@ -431,8 +438,16 @@ test.describe("Search bar — layout invariants", () => {
   test("AI panel is still visible with search results open", async ({
     page,
   }) => {
+    // The AI panel is closed by default; open it, then search.
+    await page.locator("#btn-ai-toggle").click();
+    await expect(page.locator("#ai-panel")).toHaveClass(/ai-panel--open/);
     await typeQuery(page, "content");
+    await expect(page.locator("#search-count")).toHaveText(/^1 \/ \d+$/);
     await expect(page.locator("#ai-panel")).toBeVisible();
+    // The find bar must not cover the panel.
+    const bar = (await page.locator("#search-bar").boundingBox())!;
+    const panel = (await page.locator("#ai-panel").boundingBox())!;
+    expect(bar.x + bar.width).toBeLessThanOrEqual(panel.x + 1);
   });
 
   test("TOC toggle still works with search results open", async ({ page }) => {

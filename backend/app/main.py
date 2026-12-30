@@ -742,6 +742,7 @@ def create_app(
     def page_narration_plan(
         book_id: int,
         page: int = Query(..., ge=0),
+        voice: str = Query(KOKORO_VOICE, description="kokoro or omer"),
         db: sqlite3.Connection = Depends(_get_db),
     ):
         """Return the number of audio chunks for a single 0-based page."""
@@ -754,7 +755,14 @@ def create_app(
                 status_code=422,
                 detail=f"No narration text available for page {page}",
             )
-        return NarrationPlanResponse(page=page, chunk_count=_tts.plan(text))
+        _check_voice(voice)
+        chunks = _tts.chunks(text)
+        if voice == OMER_VOICE:
+            durations = [_human.chunk_seconds(book_id, c) for c in chunks]
+        else:
+            folder = _kokoro_dir(book_id)
+            durations = [_tts.chunk_seconds(c, folder) for c in chunks]
+        return NarrationPlanResponse(page=page, chunk_count=len(chunks), durations=durations)
 
     @app.get("/books/{book_id}/narration/chunk")
     def page_narration_chunk(

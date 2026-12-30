@@ -80,6 +80,9 @@ class NarrationPlanResponse(BaseModel):
 
     page: int
     chunk_count: int
+    # Seconds of each chunk whose sound is already made (null = not made yet),
+    # so the player shows a made page's full length from its first second.
+    durations: list[float | None] = []
 
 
 # ---------------------------------------------------------------------------
