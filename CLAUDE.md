@@ -28,9 +28,9 @@ Full-stack, local-first (ADR-0008):
 
 Run both with **`./start.sh`** (backend in background + Vite in foreground). The app must never live inside a Claude Code session (it dies when the session closes): an agent starts it detached and on the Tailscale address, never on localhost — `(VITE_HOST=100.90.251.7 nohup ./start.sh >/dev/null 2>&1 &)`. Backend deps: `backend/.venv` (`pip install -r backend/requirements.txt`); the kokoro model files (`kokoro-v1.0.onnx`, `voices-v1.0.bin`, gitignored) are symlinked from the sibling repo. Backend tests: `backend/.venv/bin/python -m pytest -m "not slow"` (slow = real synthesis). Frontend: `npm test` (Vitest) + `npm run test:e2e` (Playwright). Verify real interactions in-browser, don't trust green tests.
 
-## Logs — read them FIRST
+## Logs
 
-When the owner reports that the app fell, hung, or a narration / AI action failed: **open the logs before reading code or guessing.** Do not answer "no trace" without having looked.
+Read the logs **only when the owner asks about the app's state or reports a bug** (it fell, hung, a narration / AI action failed). Then open them before reading code or guessing, and do not answer "no trace" without having looked. Do not read them for any other task.
 
 - Where: `~/.immersive_reader/logs/` — `backend-<port>.log` and `frontend-<port>.log` (8200 / 6060 for the main app). Every line has a time; match it to when the owner says it happened.
 - What is in them: every request with its status, Python tracebacks, `browser reported [narration]: …` (what the page itself saw fail, sent through `POST /client-log`), and `=== start.sh is exiting (…)` with the reason (a signal, a closed terminal or session).
