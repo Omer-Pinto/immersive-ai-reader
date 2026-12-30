@@ -26,7 +26,15 @@ Full-stack, local-first (ADR-0008):
 - **Frontend**: vanilla TS + Vite (`src/`), served on `:6060`. Two views — Library (`src/render/library.ts`) and Reader — switched in `src/main.ts`.
 - **Backend**: Python FastAPI (`backend/app/`), on `:8200`; Vite proxies `/api/*` → backend. Owns the SQLite Library, stored PDFs, cover thumbnails, resume positions, full-book search, text extraction, and **neural streaming TTS** (kokoro-onnx). API client: `src/core/api.ts`.
 
-Run both with **`./start.sh`** (backend in background + Vite in foreground). Backend deps: `backend/.venv` (`pip install -r backend/requirements.txt`); the kokoro model files (`kokoro-v1.0.onnx`, `voices-v1.0.bin`, gitignored) are symlinked from the sibling repo. Backend tests: `backend/.venv/bin/python -m pytest -m "not slow"` (slow = real synthesis). Frontend: `npm test` (Vitest) + `npm run test:e2e` (Playwright). Verify real interactions in-browser, don't trust green tests.
+Run both with **`./start.sh`** (backend in background + Vite in foreground). The app must never live inside a Claude Code session (it dies when the session closes): an agent starts it detached and on the Tailscale address, never on localhost — `(VITE_HOST=100.90.251.7 nohup ./start.sh >/dev/null 2>&1 &)`. Backend deps: `backend/.venv` (`pip install -r backend/requirements.txt`); the kokoro model files (`kokoro-v1.0.onnx`, `voices-v1.0.bin`, gitignored) are symlinked from the sibling repo. Backend tests: `backend/.venv/bin/python -m pytest -m "not slow"` (slow = real synthesis). Frontend: `npm test` (Vitest) + `npm run test:e2e` (Playwright). Verify real interactions in-browser, don't trust green tests.
+
+## Logs — read them FIRST
+
+When the owner reports that the app fell, hung, or a narration / AI action failed: **open the logs before reading code or guessing.** Do not answer "no trace" without having looked.
+
+- Where: `~/.immersive_reader/logs/` — `backend-<port>.log` and `frontend-<port>.log` (8200 / 6060 for the main app). Every line has a time; match it to when the owner says it happened.
+- What is in them: every request with its status, Python tracebacks, `browser reported [narration]: …` (what the page itself saw fail, sent through `POST /client-log`), and `=== start.sh is exiting (…)` with the reason (a signal, a closed terminal or session).
+- Written by `scripts/logging.sh`, sourced by `start.sh` and `start-instance.sh`. A new kind of failure in the browser should report itself with `reportClientError()` (`src/core/api.ts`) so it lands there too.
 
 ## Parallel multi-agent workflow (how we ship batches of fixes)
 

@@ -16,6 +16,13 @@ class BookResponse(BaseModel):
     page_count: int
 
 
+class ClientLogRequest(BaseModel):
+    """Something that went wrong in the browser, for the server's log."""
+
+    where: str = Field(..., max_length=80)
+    detail: str = Field(..., max_length=2000)
+
+
 class PositionResponse(BaseModel):
     page: int
 
@@ -73,6 +80,9 @@ class NarrationPlanResponse(BaseModel):
 
     page: int
     chunk_count: int
+    # Seconds of each chunk whose sound is already made (null = not made yet),
+    # so the player shows a made page's full length from its first second.
+    durations: list[float | None] = []
 
 
 # ---------------------------------------------------------------------------

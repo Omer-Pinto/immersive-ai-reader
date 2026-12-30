@@ -33,6 +33,7 @@ from .eviction import (
     start_eviction_background,
 )
 from .extraction import extract_narration_text
+from .page_text import page_narration_text
 
 logger = logging.getLogger(__name__)
 
@@ -274,7 +275,8 @@ class RecordingRegistry:
                 if job.stop_event.is_set():
                     break
 
-                text = extract_narration_text(pdf_path, pg_idx, pg_idx)
+                # Sentences stay whole across the page turns inside the recording.
+                text = page_narration_text(extract_narration_text, pdf_path, pg_idx, job.end_page + 1)
                 if not text.strip():
                     # Blank page: count it but emit no audio.
                     with self._lock:

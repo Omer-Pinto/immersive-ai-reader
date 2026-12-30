@@ -32,6 +32,8 @@ export interface Position {
 export interface NarrationPlan {
   page: number;
   chunk_count: number;
+  /** Seconds of each chunk already made by the server; null = not made yet. */
+  durations?: (number | null)[];
 }
 
 // ------------------------------------------------------------------
@@ -94,6 +96,22 @@ export function coverUrl(id: number): string {
   return `${BASE}/books/${id}/cover`;
 }
 
+/**
+ * Tell the server about something that went wrong in the browser, so it lands
+ * in the server's log beside the server's own errors. Best-effort: it never
+ * throws, and it is not sent again if it fails.
+ */
+export function reportClientError(where: string, detail: string): void {
+  try {
+    void fetch(`${BASE}/client-log`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ where: where.slice(0, 80), detail: detail.slice(0, 2000) }),
+      keepalive: true,
+    }).catch(() => { /* the server may be the thing that is down */ });
+  } catch { /* never break the page over a log line */ }
+}
+
 // ------------------------------------------------------------------
 // Resume position (0-based page)
 // ------------------------------------------------------------------
@@ -117,9 +135,9 @@ export async function setPosition(bookId: number, page: number): Promise<void> {
 // ------------------------------------------------------------------
 
 /** Number of audio chunks for a page. Throws (422) when the page has no text. */
-export async function getNarrationPlan(bookId: number, page: number): Promise<NarrationPlan> {
+export async function getNarrationPlan(bookId: number, page: number, voice?: string): Promise<NarrationPlan> {
   return handle<NarrationPlan>(
-    await fetch(`${BASE}/books/${bookId}/narration/plan?page=${page}`)
+    await fetch(`${BASE}/books/${bookId}/narration/plan?page=${page}${voiceParam(voice)}`)
   );
 }
 

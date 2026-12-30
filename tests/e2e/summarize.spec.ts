@@ -151,7 +151,12 @@ test.describe("AI panel — presence", () => {
     await showReader(page);
     const box = page.locator("#ai-question");
     await expect(box).toBeVisible();
-    await expect(box).toHaveAttribute("placeholder", /summari[sz]e nicely/i);
+    // One short line in the box; the button says what it will do: an empty
+    // box summarises, a typed one asks.
+    await expect(box).toHaveAttribute("placeholder", /what you're reading/i);
+    await expect(page.locator("#ai-run-btn")).toHaveText("Summarise");
+    await box.fill("Why?");
+    await expect(page.locator("#ai-run-btn")).toHaveText("Ask");
   });
 
   test("there are no Summarize/Ask mode radios (one box now)", async ({ page }) => {
@@ -226,7 +231,8 @@ test.describe("AI panel — source & model", () => {
       document.querySelector("#library-view")?.setAttribute("hidden", "");
       document.querySelector("#app")?.removeAttribute("hidden");
     });
-    await openAiPanel(page);
+    // The panel was open before the reload, so it comes back open.
+    await expect(page.locator("#ai-panel")).toHaveClass(/ai-panel--open/);
     await expect(page.locator("#ai-model")).toHaveValue("opus");
   });
 });

@@ -22,6 +22,11 @@
  * Layout (Task #34): #ai-panel is a RIGHT slide-in panel, closed by default.
  * A ✨ toggle button is injected into the reader header. The panel slides in
  * from the right when the .ai-panel--open class is toggled.
+ *
+ * Inside, it is a chat window: the top (title, Window, Source, Model) and the
+ * bottom (question box, Run, Clear) stay put; only the conversation between
+ * them scrolls. Messages are bubbles — the reader's on the right, the model's
+ * on the left. The panel's left edge can be dragged to change its width.
  */
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import type { Reader } from "../core/reader.js";
@@ -84,6 +89,95 @@ const SUMMARISE_INSTRUCTION =
   "Summarise the following passage in 3–5 sentences, preserving the key ideas " +
   "and any important terms. Do not add information that is not in the passage.";
 
+/** The panel's width: remembered by the browser, never narrower than MIN_WIDTH,
+ *  and it always leaves MIN_READER_WIDTH for the book. Default is in the CSS. */
+const LS_WIDTH = "reader.ai.panelWidth";
+/** Whether the panel was open in this tab: it comes back open after a refresh. */
+const SS_OPEN = "reader.ai.open";
+const RESUME_LABEL = "Continue in a terminal ⧉";
+const MIN_WIDTH = 340;
+const MIN_READER_WIDTH = 320;
+
+// ------------------------------------------------------------------
+// Answer formatting: the model answers in light Markdown. Draw the common
+// parts (paragraphs, lists, headings, code, bold, italic) instead of showing
+// the raw marks. Built node by node, so nothing in an answer runs as HTML.
+// ------------------------------------------------------------------
+
+function renderInline(parent: HTMLElement, text: string): void {
+  const re = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\s][^*\n]*\*)/g;
+  let last = 0;
+  for (const m of text.matchAll(re)) {
+    const tok = m[0];
+    const at = m.index ?? 0;
+    parent.append(text.slice(last, at));
+    const tag = tok.startsWith("`") ? "code" : tok.startsWith("**") ? "strong" : "em";
+    const el = document.createElement(tag);
+    el.textContent = tag === "strong" ? tok.slice(2, -2) : tok.slice(1, -1);
+    parent.append(el);
+    last = at + tok.length;
+  }
+  parent.append(text.slice(last));
+}
+
+function renderAnswer(parent: HTMLElement, text: string): void {
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  let para: string[] = [];
+  let list: HTMLElement | null = null;
+  const flushPara = (): void => {
+    if (!para.length) return;
+    const p = document.createElement("p");
+    renderInline(p, para.join("\n"));
+    parent.append(p);
+    para = [];
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (line.trimStart().startsWith("```")) {
+      flushPara();
+      list = null;
+      const code: string[] = [];
+      for (i++; i < lines.length && !lines[i]!.trimStart().startsWith("```"); i++) code.push(lines[i]!);
+      const pre = document.createElement("pre");
+      pre.textContent = code.join("\n");
+      parent.append(pre);
+      continue;
+    }
+    const heading = /^#{1,6}\s+(.*)$/.exec(line);
+    if (heading) {
+      flushPara();
+      list = null;
+      const h = document.createElement("div");
+      h.className = "ai-md-h";
+      renderInline(h, heading[1]!);
+      parent.append(h);
+      continue;
+    }
+    const item = /^\s*(?:([-*•])|(\d+)[.)])\s+(.*)$/.exec(line);
+    if (item) {
+      flushPara();
+      const tag = item[2] ? "ol" : "ul";
+      if (!list || list.tagName.toLowerCase() !== tag) {
+        list = document.createElement(tag);
+        parent.append(list);
+      }
+      const li = document.createElement("li");
+      if (item[2]) li.value = Number(item[2]);
+      renderInline(li, item[3]!);
+      list.append(li);
+      continue;
+    }
+    if (!line.trim()) {
+      flushPara();
+      list = null;
+      continue;
+    }
+    list = null;
+    para.push(line);
+  }
+  flushPara();
+}
+
 /** Number of characters shown from each end of a long selection preview. */
 const PREVIEW_END_CHARS = 45;
 
@@ -134,6 +228,7 @@ export function initSummaryPanel(opts: AiPanelOptions): AiPanelController {
       const panel = container.querySelector<HTMLElement>("#ai-panel");
       if (!panel) return;
       const isOpen = panel.classList.toggle("ai-panel--open");
+      try { sessionStorage.setItem(SS_OPEN, isOpen ? "1" : "0"); } catch { /* storage blocked */ }
       panel.setAttribute("aria-hidden", isOpen ? "false" : "true");
       toggleBtn.setAttribute("aria-expanded", isOpen ? "true" : "false");
       toggleBtn.classList.toggle("ai-toggle--active", isOpen);
@@ -156,12 +251,64 @@ export function initSummaryPanel(opts: AiPanelOptions): AiPanelController {
   const closeBtn = panel.querySelector<HTMLButtonElement>("#ai-panel-close")!;
   closeBtn.addEventListener("click", () => {
     panel.classList.remove("ai-panel--open");
+    try { sessionStorage.setItem(SS_OPEN, "0"); } catch { /* storage blocked */ }
     panel.setAttribute("aria-hidden", "true");
     const toggleBtn = container.querySelector<HTMLElement>("#btn-ai-toggle");
     if (toggleBtn) {
       toggleBtn.setAttribute("aria-expanded", "false");
       toggleBtn.classList.remove("ai-toggle--active");
     }
+  });
+
+  let wasOpen = false;
+  try { wasOpen = sessionStorage.getItem(SS_OPEN) === "1"; } catch { /* storage blocked */ }
+  if (wasOpen) {
+    // Straight to open, without the slide-in.
+    panel.classList.add("ai-panel--resizing", "ai-panel--open");
+    panel.setAttribute("aria-hidden", "false");
+    const toggleBtn = container.querySelector<HTMLElement>("#btn-ai-toggle");
+    toggleBtn?.setAttribute("aria-expanded", "true");
+    toggleBtn?.classList.add("ai-toggle--active");
+    requestAnimationFrame(() => panel.classList.remove("ai-panel--resizing"));
+  }
+
+  // ------------------------------------------------------------------
+  // Width: drag the panel's left edge; the width is remembered. A double
+  // click on the edge goes back to the default.
+  // ------------------------------------------------------------------
+  const resizeHandle = panel.querySelector<HTMLElement>("#ai-resize-handle")!;
+  const setWidth = (px: number | null): void => {
+    if (px === null) panel.style.removeProperty("--ai-panel-width");
+    else panel.style.setProperty("--ai-panel-width", `${Math.round(px)}px`);
+  };
+  try {
+    const saved = Number(localStorage.getItem(LS_WIDTH));
+    if (saved >= MIN_WIDTH) setWidth(saved);
+  } catch { /* storage blocked */ }
+
+  resizeHandle.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    resizeHandle.setPointerCapture(e.pointerId);
+    panel.classList.add("ai-panel--resizing");
+    const right = panel.getBoundingClientRect().right;
+    let width = panel.getBoundingClientRect().width;
+    const move = (ev: PointerEvent): void => {
+      const max = Math.max(MIN_WIDTH, window.innerWidth - MIN_READER_WIDTH);
+      width = Math.min(Math.max(right - ev.clientX, MIN_WIDTH), max);
+      setWidth(width);
+    };
+    const up = (): void => {
+      resizeHandle.removeEventListener("pointermove", move);
+      panel.classList.remove("ai-panel--resizing");
+      try { localStorage.setItem(LS_WIDTH, String(Math.round(width))); } catch { /* storage blocked */ }
+    };
+    resizeHandle.addEventListener("pointermove", move);
+    resizeHandle.addEventListener("pointerup", up, { once: true });
+    resizeHandle.addEventListener("pointercancel", up, { once: true });
+  });
+  resizeHandle.addEventListener("dblclick", () => {
+    setWidth(null);
+    try { localStorage.removeItem(LS_WIDTH); } catch { /* storage blocked */ }
   });
 
   // ------------------------------------------------------------------
@@ -211,38 +358,98 @@ export function initSummaryPanel(opts: AiPanelOptions): AiPanelController {
   let bookKey: string | null = null;
   let conversation: Conversation | null = null;
   let running = false;
+  /** The folded messages of the open conversation ("<turn number>:you|ai"). */
+  const folded = new Set<string>();
+
+  /**
+   * One message: who said it (small label) above a bubble. With a `foldKey`
+   * the label is a button that folds the bubble down to its first line, and
+   * unfolds it again; a click on the folded line unfolds too.
+   */
+  function message(
+    who: "you" | "ai",
+    bubbleClass: string,
+    text: string,
+    foldKey?: string,
+  ): { row: HTMLElement; bubble: HTMLElement } {
+    const row = document.createElement("div");
+    row.className = `ai-msg ai-msg--${who}`;
+    const name = who === "you" ? "You" : "Claude";
+    const bubble = document.createElement("div");
+    bubble.className = `ai-bubble ${bubbleClass}`;
+    if (foldKey === undefined) {
+      const label = document.createElement("div");
+      label.className = "ai-msg-who";
+      label.textContent = name;
+      row.append(label, bubble);
+      return { row, bubble };
+    }
+    const label = document.createElement("button");
+    label.type = "button";
+    label.className = "ai-msg-who ai-msg-fold";
+    label.textContent = name;
+    // The folded form: the message's first line, cut with "…".
+    const preview = document.createElement("div");
+    preview.className = "ai-bubble ai-fold-preview";
+    preview.textContent = text.replace(/[`*#]/g, "").replace(/\s+/g, " ").trim();
+    const apply = (): void => {
+      const isFolded = folded.has(foldKey);
+      row.classList.toggle("ai-msg--folded", isFolded);
+      bubble.hidden = isFolded;
+      preview.hidden = !isFolded;
+      label.setAttribute("aria-expanded", isFolded ? "false" : "true");
+      label.title = isFolded ? "Unfold this message" : "Fold this message";
+    };
+    const toggle = (): void => {
+      if (folded.has(foldKey)) folded.delete(foldKey);
+      else folded.add(foldKey);
+      apply();
+    };
+    label.addEventListener("click", toggle);
+    preview.addEventListener("click", toggle);
+    apply();
+    row.append(label, bubble, preview);
+    return { row, bubble };
+  }
+
+  /** Bring the newest exchange into view, starting at its question. */
+  function scrollToLatest(): void {
+    const last = resultArea.lastElementChild as HTMLElement | null;
+    if (last) resultArea.scrollTop = last.offsetTop - 8;
+  }
 
   function renderConversation(): void {
     resultArea.replaceChildren();
+    let shown = 0;
     for (const turn of conversation?.turns ?? []) {
       const el = document.createElement("div");
       el.className = "ai-turn";
-      const ask = document.createElement("div");
-      ask.className = "ai-turn-ask";
-      ask.textContent = turn.ask;
-      const answer = document.createElement("div");
-      answer.className = "ai-turn-answer";
-      answer.textContent = turn.answer;
-      el.append(ask, answer);
+      const n = shown++;
+      const ask = message("you", "ai-turn-ask", turn.ask, `${n}:you`);
+      ask.bubble.textContent = turn.ask;
+      const answer = message("ai", "ai-turn-answer", turn.answer, `${n}:ai`);
+      renderAnswer(answer.bubble, turn.answer);
+      el.append(ask.row, answer.row);
       resultArea.appendChild(el);
     }
+    scrollToLatest();
     clearBtn.disabled = running || conversation === null;
     resumeRow.hidden = !conversation?.resumeCommand;
     resumeInput.value = conversation?.resumeCommand ?? "";
-    resumeCopyBtn.textContent = "Copy";
+    resumeCopyBtn.textContent = RESUME_LABEL;
   }
 
   clearBtn.addEventListener("click", () => {
     if (bookKey !== null) clearConversation(bookKey);
     conversation = null;
+    folded.clear();
     renderConversation();
     showStatus("Conversation cleared. The next Run starts a new one.", "info");
   });
 
-  resumeInput.addEventListener("focus", () => resumeInput.select());
   resumeCopyBtn.addEventListener("click", () => {
     const text = resumeInput.value;
-    const done = (): void => { resumeCopyBtn.textContent = "Copied"; };
+    const done = (): void => { resumeCopyBtn.textContent = "Copied. Paste it in a terminal"; };
     // The clipboard API exists only on https or localhost; the app is also served over plain http.
     const fallback = (): void => {
       resumeInput.select();
@@ -301,7 +508,35 @@ export function initSummaryPanel(opts: AiPanelOptions): AiPanelController {
   // ------------------------------------------------------------------
   runBtn.addEventListener("click", () => void handleRun());
 
+  // Enter sends a typed question; Shift+Enter makes a new line. An empty box
+  // is sent only by the Run button, so a stray Enter never starts a summary.
+  questionInput.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+    if (!questionInput.value.trim()) return;
+    e.preventDefault();
+    void handleRun();
+  });
+
+  // The box grows with what is typed, up to a limit.
+  const MAX_BOX_HEIGHT = 180;
+  const fitQuestionBox = (): void => {
+    questionInput.style.height = "auto";
+    const wanted = questionInput.scrollHeight + 2;
+    questionInput.style.height = `${Math.min(wanted, MAX_BOX_HEIGHT)}px`;
+    // A scrollbar only once the text is taller than the box may grow.
+    questionInput.style.overflowY = wanted > MAX_BOX_HEIGHT ? "auto" : "hidden";
+    // The button says what it will do: an empty box summarises, a typed one asks.
+    const asking = questionInput.value.trim() !== "";
+    runBtn.textContent = asking ? "Ask" : "Summarise";
+    runBtn.title = asking
+      ? "Ask this about the chosen text · Enter sends, Shift+Enter adds a line"
+      : "Summarise the chosen text · type a question to ask one instead";
+  };
+  fitQuestionBox();
+  questionInput.addEventListener("input", fitQuestionBox);
+
   async function handleRun(): Promise<void> {
+    if (running) return;
     const pdf: PDFDocumentProxy | null = reader.pdfDocument;
     const question = questionInput.value.trim();
     const mode: AiMode = question ? "ask" : "summarize";
@@ -363,6 +598,22 @@ export function initSummaryPanel(opts: AiPanelOptions): AiPanelController {
     clearBtn.disabled = true;
     showStatus(`${verb(mode)} ${scope}${scope.startsWith("pages") || scope.startsWith("page ") ? " (orange)" : ""}…`, "info");
 
+    // Show the question at once, with a waiting bubble until the answer comes.
+    const pending = document.createElement("div");
+    pending.className = "ai-pending";
+    const pendingText = question || `Summarise ${scope}`;
+    const pendingAsk = message("you", "ai-pending-ask", pendingText);
+    pendingAsk.bubble.textContent = pendingText;
+    const pendingAnswer = message("ai", "ai-pending-answer", "");
+    pendingAnswer.bubble.innerHTML = '<span class="ai-dots" aria-label="Waiting for the answer"><i></i><i></i><i></i></span>';
+    pending.append(pendingAsk.row, pendingAnswer.row);
+    resultArea.appendChild(pending);
+    scrollToLatest();
+    // The box empties as the question goes up; it comes back if the run fails.
+    questionInput.value = "";
+    fitQuestionBox();
+    let answered = false;
+
     try {
       const answer = await runAiAction({
         mode,
@@ -372,6 +623,7 @@ export function initSummaryPanel(opts: AiPanelOptions): AiPanelController {
         sessionId: before?.sessionId,
         sameWindow: before !== null && before.lastWindow === windowText,
       });
+      answered = true;
       const next: Conversation = {
         sessionId: answer.sessionId,
         resumeCommand: answer.resumeCommand,
@@ -382,8 +634,8 @@ export function initSummaryPanel(opts: AiPanelOptions): AiPanelController {
       if (runKey === bookKey) {
         conversation = next;
         questionInput.value = "";
+        fitQuestionBox();
         renderConversation();
-        resultArea.lastElementChild?.scrollIntoView({ block: "nearest" });
         showStatus(`Answered by ${answer.modelUsed}.`, "success");
       }
     } catch (err) {
@@ -395,6 +647,11 @@ export function initSummaryPanel(opts: AiPanelOptions): AiPanelController {
         showStatus(`Error: ${err instanceof Error ? err.message : String(err)}`, "error");
       }
     } finally {
+      pending.remove();
+      if (!answered && !questionInput.value) {
+        questionInput.value = question;
+        fitQuestionBox();
+      }
       running = false;
       runBtn.disabled = false;
       clearBtn.disabled = conversation === null;
@@ -415,6 +672,7 @@ export function initSummaryPanel(opts: AiPanelOptions): AiPanelController {
   return {
     setBook(key: string | null): void {
       bookKey = key;
+      folded.clear();
       conversation = key === null ? null : loadConversation(key);
       renderConversation();
       showStatus("", "info");
@@ -426,101 +684,109 @@ export function initSummaryPanel(opts: AiPanelOptions): AiPanelController {
 // HTML template
 // ------------------------------------------------------------------
 
+/**
+ * Three stacked parts, like a chat window:
+ *   top    — title, Claude Code status, Window / Source / Model. Never scrolls.
+ *   middle — the conversation. The only part that scrolls.
+ *   bottom — the question box, Run / Clear, status, the terminal command.
+ */
 function buildPanelHTML(): string {
   return `
+    <div id="ai-resize-handle" class="ai-resize-handle" role="separator" aria-orientation="vertical"
+         aria-label="Resize the AI Companion" title="Drag to resize · double-click to reset"></div>
+
     <div class="ai-panel-inner">
 
-      <!-- Panel header with title and close button -->
-      <div class="ai-panel-header">
-        <span class="ai-panel-title">✨ AI Companion</span>
-        <button id="ai-panel-close" class="ai-panel-close-btn" aria-label="Close AI Companion" data-tip="Close">&#x2715;</button>
-      </div>
-
-      <!-- Claude Code status — always visible so the user knows if it's missing -->
-      <div class="ai-key-row">
-        <span id="ai-key-status" class="ai-key-status"></span>
-      </div>
-
-      <!-- ── WINDOW ── What text the action runs on -->
-      <div class="ai-group">
-        <div class="ai-group-label">Window</div>
-
-        <div class="ai-radio-col">
-          <label class="ai-radio-label">
-            <input type="radio" name="ai-granularity" id="ai-granularity-selection" value="selection" checked />
-            <span class="ai-radio-text">
-              Selected text
-              <span class="ai-mark-swatch ai-mark-swatch--selection" title="blue highlight"></span>
-            </span>
-          </label>
-
-          <label class="ai-radio-label">
-            <input type="radio" name="ai-granularity" id="ai-granularity-page" value="page" />
-            <span class="ai-radio-text">
-              <span id="ai-num-wrap" class="ai-num-wrap">
-                <input type="number" id="ai-num-n" class="ai-input ai-input-small" min="1" max="50" value="1" />
-              </span>
-              page(s) from here
-              <span class="ai-mark-swatch ai-mark-swatch--page" title="marked orange"></span>
-            </span>
-          </label>
+      <div class="ai-top">
+        <!-- Panel header with title, status and close button -->
+        <div class="ai-panel-header">
+          <span class="ai-panel-title">✨ AI Companion</span>
+          <!-- Claude Code status — always visible so the user knows if it's missing -->
+          <span id="ai-key-status" class="ai-key-status"></span>
+          <button id="ai-panel-close" class="ai-panel-close-btn" aria-label="Close AI Companion" data-tip="Close">&#x2715;</button>
         </div>
 
-        <div class="ai-select-hint" id="ai-select-hint">
-          <span id="ai-select-status">Highlight text on the page with your cursor to pick it.</span>
+        <div class="ai-settings">
+          <!-- ── WINDOW ── What text the action runs on -->
+          <div class="ai-group ai-group--window">
+            <div class="ai-group-label">Window</div>
+
+            <div class="ai-radio-row">
+              <label class="ai-radio-label">
+                <input type="radio" name="ai-granularity" id="ai-granularity-selection" value="selection" checked />
+                <span class="ai-radio-text">
+                  Selected text
+                  <span class="ai-mark-swatch ai-mark-swatch--selection" title="blue highlight"></span>
+                </span>
+              </label>
+
+              <label class="ai-radio-label">
+                <input type="radio" name="ai-granularity" id="ai-granularity-page" value="page" />
+                <span class="ai-radio-text">
+                  <span id="ai-num-wrap" class="ai-num-wrap">
+                    <input type="number" id="ai-num-n" class="ai-input ai-input-small" min="1" max="50" value="1" />
+                  </span>
+                  page(s) from here
+                  <span class="ai-mark-swatch ai-mark-swatch--page" title="marked orange"></span>
+                </span>
+              </label>
+            </div>
+
+            <div class="ai-select-hint" id="ai-select-hint">
+              <span id="ai-select-status">Highlight text on the page with your cursor to pick it.</span>
+            </div>
+          </div>
+
+          <!-- ── SOURCE ── Where the facts come from -->
+          <div class="ai-group ai-group--source">
+            <div class="ai-group-label">Source</div>
+            <div class="ai-radio-row">
+              <label class="ai-radio-label">
+                <input type="radio" name="ai-source" id="ai-source-book" value="book" checked />
+                <span class="ai-radio-text">Book</span>
+              </label>
+              <label class="ai-radio-label ai-radio-label--disabled">
+                <input type="radio" name="ai-source" id="ai-source-web" value="web" disabled />
+                <span class="ai-radio-text">Web</span>
+              </label>
+              <label class="ai-radio-label ai-radio-label--disabled">
+                <input type="radio" name="ai-source" id="ai-source-both" value="both" disabled />
+                <span class="ai-radio-text">Both</span>
+              </label>
+            </div>
+            <span class="ai-disabled-note">Web &amp; Both are off until their behaviour is re-specced.</span>
+          </div>
+
+          <!-- ── MODEL ── -->
+          <div class="ai-group ai-group--model">
+            <label for="ai-model" class="ai-group-label">Model</label>
+            <select id="ai-model" class="ai-select"></select>
+          </div>
         </div>
       </div>
 
-      <!-- ── SOURCE ── Where the facts come from -->
-      <div class="ai-group">
-        <div class="ai-group-label">Source</div>
-        <div class="ai-radio-row">
-          <label class="ai-radio-label">
-            <input type="radio" name="ai-source" id="ai-source-book" value="book" checked />
-            <span class="ai-radio-text">Book</span>
-          </label>
-          <label class="ai-radio-label ai-radio-label--disabled">
-            <input type="radio" name="ai-source" id="ai-source-web" value="web" disabled />
-            <span class="ai-radio-text">Web</span>
-          </label>
-          <label class="ai-radio-label ai-radio-label--disabled">
-            <input type="radio" name="ai-source" id="ai-source-both" value="both" disabled />
-            <span class="ai-radio-text">Both</span>
-          </label>
-        </div>
-        <span class="ai-disabled-note">Web &amp; Both are off until their behaviour is re-specced.</span>
-      </div>
+      <!-- The conversation: the only part that scrolls -->
+      <div id="ai-result" class="ai-result" aria-live="polite"></div>
 
-      <!-- ── MODEL ── -->
-      <div class="ai-group">
-        <label for="ai-model" class="ai-group-label">Model</label>
-        <select id="ai-model" class="ai-select"></select>
-      </div>
+      <div class="ai-bottom">
+        <div id="ai-status" class="ai-status"></div>
 
-      <!-- ── QUESTION ── The one box -->
-      <div class="ai-group ai-group--question">
+        <!-- ── QUESTION ── The one box; its actions sit in one slim line under it -->
         <textarea
           id="ai-question"
           class="ai-textarea"
-          rows="3"
-          placeholder="Ask anything about what you're reading — follow-up questions too. Say nothing and I'll summarise nicely…"
+          rows="1"
+          placeholder="Ask about what you're reading…"
         ></textarea>
-      </div>
-
-      <!-- ── RUN ── Action + feedback -->
-      <div class="ai-run-area">
-        <div class="ai-run-row">
-          <button id="ai-run-btn" class="ai-btn-primary">Run</button>
+        <div class="ai-actions">
+          <!-- The same conversation can be continued in a terminal: this
+               copies the command that opens it there. -->
+          <span id="ai-resume" class="ai-resume" hidden>
+            <input id="ai-resume-command" class="ai-resume-command" type="text" readonly tabindex="-1" aria-hidden="true" />
+            <button id="ai-resume-copy" class="ai-btn-link" title="Copies a command. Paste it in a terminal to continue this same conversation there."></button>
+          </span>
           <button id="ai-clear-btn" class="ai-btn-secondary" title="Forget this conversation and start a new one" disabled>Clear</button>
-        </div>
-        <div id="ai-status" class="ai-status"></div>
-        <div id="ai-result" class="ai-result" aria-live="polite"></div>
-        <div id="ai-resume" class="ai-resume" hidden>
-          <span class="ai-group-label">Continue in a terminal</span>
-          <div class="ai-resume-row">
-            <input id="ai-resume-command" class="ai-input ai-resume-command" type="text" readonly aria-label="Command to continue this conversation in a terminal" />
-            <button id="ai-resume-copy" class="ai-btn-secondary">Copy</button>
-          </div>
+          <button id="ai-run-btn" class="ai-btn-primary"></button>
         </div>
       </div>
 
@@ -550,9 +816,11 @@ function injectStyles(): void {
     }
 
     /* ----------------------------------------------------------------
-       AI panel — collapsed by default (Task #34)
+       AI panel — collapsed by default (Task #34). Its width is the reader's
+       choice (dragged edge), but it always leaves room for the book.
     ---------------------------------------------------------------- */
     #ai-panel {
+      --ai-w: max(300px, min(var(--ai-panel-width, 520px), calc(100vw - 320px)));
       width: 0;
       flex-shrink: 0;
       overflow: hidden;
@@ -560,12 +828,34 @@ function injectStyles(): void {
       border-left: 0 solid var(--border);
       display: flex;
       flex-direction: column;
+      position: relative;
       transition: width 0.22s ease, border-left-width 0.22s ease;
     }
     #ai-panel.ai-panel--open {
-      width: 320px;
+      width: var(--ai-w);
       border-left-width: 1px;
-      overflow-y: auto;
+    }
+    #ai-panel.ai-panel--resizing {
+      transition: none;
+      user-select: none;
+    }
+
+    /* The left edge: drag to resize */
+    .ai-resize-handle {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 0;
+      width: 7px;
+      cursor: col-resize;
+      z-index: 5;
+      background: transparent;
+      transition: background 0.12s;
+      touch-action: none;
+    }
+    .ai-resize-handle:hover,
+    #ai-panel.ai-panel--resizing .ai-resize-handle {
+      background: color-mix(in srgb, var(--accent) 45%, transparent);
     }
 
     /* ----------------------------------------------------------------
@@ -594,32 +884,50 @@ function injectStyles(): void {
     }
 
     /* ----------------------------------------------------------------
-       Panel inner layout (Task #35 — visual hierarchy refactor)
+       Panel inner layout: top (fixed) / conversation (scrolls) / bottom (fixed)
     ---------------------------------------------------------------- */
     .ai-panel-inner {
-      /* The panel's 1px border is inside its 320px: 319 keeps the content from
-         being 1px wider than the panel (which gave a sideways scrollbar). */
-      width: 319px;
-      padding: 0 0 1.5rem;
+      /* The panel's 1px border is inside its width: 1px less keeps the content
+         from being wider than the panel. A fixed width (not 100%) also keeps
+         the content from re-flowing while the panel slides open. */
+      width: calc(var(--ai-w) - 1px);
+      flex: 1;
+      min-height: 0;
       display: flex;
       flex-direction: column;
-      gap: 0;
+    }
+    .ai-top,
+    .ai-bottom {
+      flex-shrink: 0;
+      background: var(--surface);
+    }
+    .ai-top {
+      border-bottom: 1px solid var(--border);
+      box-shadow: 0 4px 10px rgba(0, 0, 0, 0.18);
+      z-index: 2;
+    }
+    .ai-bottom {
+      border-top: 1px solid var(--border);
+      padding: 0.55rem 0.9rem 0.75rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.45rem;
     }
 
     /* Panel header row */
     .ai-panel-header {
       display: flex;
       align-items: center;
-      justify-content: space-between;
-      padding: 0.85rem 1rem 0.75rem;
+      gap: 0.7rem;
+      padding: 0.6rem 0.9rem 0.55rem;
       border-bottom: 1px solid var(--border);
-      flex-shrink: 0;
     }
     .ai-panel-title {
       font-size: 0.9rem;
       font-weight: 700;
       color: var(--accent);
       letter-spacing: 0.01em;
+      white-space: nowrap;
     }
     .ai-panel-close-btn {
       background: none;
@@ -630,6 +938,7 @@ function injectStyles(): void {
       padding: 0.2rem 0.35rem;
       border-radius: 3px;
       line-height: 1;
+      margin-left: auto;
       transition: background 0.12s, color 0.12s;
     }
     .ai-panel-close-btn:hover {
@@ -637,37 +946,37 @@ function injectStyles(): void {
       color: var(--text);
     }
 
-    /* API key status pill */
-    .ai-key-row {
-      padding: 0.5rem 1rem 0.45rem;
-      border-bottom: 1px solid var(--border);
-      background: var(--surface);
-    }
+    /* Claude Code status, beside the title */
     .ai-key-status {
-      font-size: 0.73rem;
+      font-size: 0.7rem;
       color: #e87070;
-      display: block;
+      min-width: 0;
+      line-height: 1.3;
     }
     .ai-key-status[data-has-key="true"] {
       color: #7ec8a0;
     }
 
     /* ----------------------------------------------------------------
-       Control groups (Window / Source / Model / Question)
+       Control groups (Window / Source / Model): compact, wrap when narrow
     ---------------------------------------------------------------- */
+    .ai-settings {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem 1.4rem;
+      padding: 0.55rem 0.9rem 0.6rem;
+    }
     .ai-group {
-      padding: 0.8rem 1rem 0.7rem;
-      border-bottom: 1px solid var(--border);
       display: flex;
       flex-direction: column;
-      gap: 0.45rem;
+      gap: 0.3rem;
+      min-width: 0;
     }
-    .ai-group--question {
-      border-bottom: none;
-      padding-bottom: 0.4rem;
-    }
+    .ai-group--window { flex: 1 1 100%; }
+    .ai-group--source { flex: 1 1 11rem; }
+    .ai-group--model  { flex: 1 1 11rem; }
     .ai-group-label {
-      font-size: 0.7rem;
+      font-size: 0.66rem;
       font-weight: 600;
       color: var(--text-muted);
       text-transform: uppercase;
@@ -675,23 +984,21 @@ function injectStyles(): void {
     }
 
     /* Radio controls */
-    .ai-radio-col {
-      display: flex;
-      flex-direction: column;
-      gap: 0.3rem;
-    }
     .ai-radio-row {
       display: flex;
-      gap: 0.6rem;
+      gap: 0.25rem 1rem;
       flex-wrap: wrap;
+      align-items: center;
+      min-height: 1.6rem;
     }
     .ai-radio-label {
       display: flex;
       align-items: center;
-      gap: 0.4rem;
-      font-size: 0.84rem;
+      gap: 0.35rem;
+      font-size: 0.8rem;
       color: var(--text);
       cursor: pointer;
+      white-space: nowrap;
     }
     .ai-radio-label--disabled {
       color: var(--text-muted);
@@ -704,7 +1011,7 @@ function injectStyles(): void {
       gap: 0.3rem;
     }
     .ai-disabled-note {
-      font-size: 0.7rem;
+      font-size: 0.66rem;
       color: var(--text-muted);
       opacity: 0.5;
       font-style: italic;
@@ -739,19 +1046,24 @@ function injectStyles(): void {
       color: var(--text);
       border: 1px solid var(--border);
       border-radius: 4px;
-      font-size: 0.84rem;
+      font-size: 0.8rem;
     }
     .ai-input-small {
       width: 3.2rem;
       text-align: center;
-      padding: 0.15rem 0.25rem;
+      padding: 0.1rem 0.25rem;
     }
 
     /* Selection pick hint */
     .ai-select-hint {
-      font-size: 0.76rem;
+      font-size: 0.74rem;
       color: var(--text-muted);
-      line-height: 1.45;
+      line-height: 1.4;
+      /* A long pick never pushes the conversation down by more than two lines */
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
     }
     #ai-select-status[data-picked="true"] {
       color: var(--accent);
@@ -759,87 +1071,180 @@ function injectStyles(): void {
 
     /* Model select */
     .ai-select {
-      padding: 0.35rem 0.5rem;
+      padding: 0.25rem 0.45rem;
       background: var(--surface2);
       color: var(--text);
       border: 1px solid var(--border);
       border-radius: 4px;
-      font-size: 0.83rem;
+      font-size: 0.8rem;
       width: 100%;
-    }
-
-    /* Textarea */
-    .ai-textarea {
-      width: 100%;
-      padding: 0.5rem 0.6rem;
-      background: var(--surface2);
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      font-size: 0.84rem;
-      resize: vertical;
-      font-family: inherit;
-      line-height: 1.5;
-      transition: border-color 0.15s;
-    }
-    .ai-textarea:focus {
-      outline: none;
-      border-color: var(--accent);
     }
 
     /* ----------------------------------------------------------------
-       Run area — prominent action zone
+       The conversation: one exchange per question, oldest first.
+       The reader's messages sit on the right, the model's on the left.
     ---------------------------------------------------------------- */
-    .ai-run-area {
-      padding: 0.85rem 1rem 0;
+    .ai-result {
+      flex: 1;
+      min-height: 0;
+      position: relative;
+      overflow-y: auto;
+      overflow-x: hidden;
+      background: var(--bg);
+      padding: 0.9rem 0.9rem 1.2rem;
       display: flex;
       flex-direction: column;
-      gap: 0.55rem;
+      gap: 1.1rem;
+      /* A calm reading face, smaller than the app's own text. Each device
+         uses the first of these it has. */
+      font-family: "Avenir Next", Avenir, "Segoe UI Variable Text", "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+      font-size: 0.78rem;
+      line-height: 1.6;
+      letter-spacing: 0.005em;
+      -webkit-font-smoothing: antialiased;
+      color: color-mix(in srgb, var(--text) 92%, var(--bg));
+      scrollbar-width: thin;
+      scrollbar-color: color-mix(in srgb, var(--text) 28%, transparent) transparent;
     }
-    .ai-run-row {
+    .ai-turn,
+    .ai-pending {
       display: flex;
-      gap: 0.5rem;
+      flex-direction: column;
+      gap: 0.6rem;
     }
-    .ai-btn-secondary {
-      flex-shrink: 0;
-      padding: 0 0.8rem;
-      background: var(--surface2);
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      cursor: pointer;
-      font-size: 0.82rem;
-    }
-    .ai-btn-secondary:hover:not(:disabled) { background: var(--border); }
-    .ai-btn-secondary:disabled { opacity: 0.45; cursor: not-allowed; }
-    .ai-btn-primary {
-      flex: 1;
+    .ai-msg {
+      display: flex;
+      flex-direction: column;
+      gap: 0.18rem;
+      max-width: 94%;
       min-width: 0;
-      padding: 0.6rem 1rem;
-      background: var(--accent);
-      color: var(--surface);
+    }
+    .ai-msg--you {
+      align-self: flex-end;
+      align-items: flex-end;
+      max-width: 82%;
+    }
+    .ai-msg--ai {
+      align-self: flex-start;
+      align-items: flex-start;
+    }
+    .ai-msg-who {
+      font-size: 0.62rem;
+      font-weight: 600;
+      letter-spacing: 0.07em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+      opacity: 0.75;
+      padding: 0 0.35rem;
+      font-family: inherit;
+    }
+    /* The name is the fold button: a small arrow shows the state */
+    .ai-msg-fold {
+      background: none;
       border: none;
-      border-radius: 6px;
       cursor: pointer;
-      font-size: 0.92rem;
-      font-weight: 700;
-      letter-spacing: 0.02em;
-      transition: opacity 0.15s, filter 0.15s;
+      border-radius: 4px;
+      line-height: 1.5;
     }
-    .ai-btn-primary:hover:not(:disabled) {
-      filter: brightness(1.1);
+    .ai-msg-fold::before {
+      content: "▾";
+      display: inline-block;
+      width: 1.1em;
+      font-size: 1.15em;
     }
-    .ai-btn-primary:disabled {
-      opacity: 0.45;
-      cursor: not-allowed;
+    .ai-msg--folded .ai-msg-fold::before { content: "▸"; }
+    .ai-msg-fold:hover { opacity: 1; color: var(--text); }
+    .ai-fold-preview {
+      white-space: nowrap !important;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      cursor: pointer;
+      opacity: 0.7;
+      padding-top: 0.3rem;
+      padding-bottom: 0.3rem;
+    }
+    .ai-fold-preview:hover { opacity: 1; }
+    .ai-bubble {
+      padding: 0.5rem 0.75rem;
+      border-radius: 14px;
+      max-width: 100%;
+      overflow-wrap: anywhere;
+      user-select: text;
+    }
+    .ai-msg--you .ai-bubble {
+      background: color-mix(in srgb, var(--accent) 22%, var(--surface));
+      border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+      border-bottom-right-radius: 4px;
+      white-space: pre-wrap;
+    }
+    .ai-msg--ai .ai-bubble {
+      background: var(--surface);
+      border: 1px solid color-mix(in srgb, var(--text) 14%, transparent);
+      border-bottom-left-radius: 4px;
     }
 
-    /* Status line */
+    /* The model's answer: light Markdown */
+    .ai-turn-answer > :first-child { margin-top: 0; }
+    .ai-turn-answer > :last-child { margin-bottom: 0; }
+    .ai-turn-answer p {
+      margin: 0 0 0.6em;
+      white-space: pre-wrap;
+    }
+    .ai-turn-answer ul,
+    .ai-turn-answer ol {
+      margin: 0 0 0.6em;
+      padding-left: 1.3em;
+    }
+    .ai-turn-answer li { margin: 0.15em 0; }
+    .ai-turn-answer .ai-md-h {
+      font-weight: 700;
+      color: var(--accent);
+      margin: 0.7em 0 0.3em;
+    }
+    .ai-turn-answer code,
+    .ai-turn-answer pre {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.95em;
+      background: color-mix(in srgb, var(--text) 9%, transparent);
+      border-radius: 4px;
+    }
+    .ai-turn-answer code { padding: 0.05em 0.3em; }
+    .ai-turn-answer pre {
+      margin: 0 0 0.6em;
+      padding: 0.5em 0.65em;
+      /* Long code lines wrap: no sideways scrollbar inside a bubble */
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    /* Waiting for the answer: three soft dots */
+    .ai-dots {
+      display: inline-flex;
+      gap: 0.28rem;
+      padding: 0.3rem 0.1rem;
+    }
+    .ai-dots i {
+      width: 0.4rem;
+      height: 0.4rem;
+      border-radius: 50%;
+      background: var(--text-muted);
+      animation: ai-dot 1.1s ease-in-out infinite;
+    }
+    .ai-dots i:nth-child(2) { animation-delay: 0.18s; }
+    .ai-dots i:nth-child(3) { animation-delay: 0.36s; }
+    @keyframes ai-dot {
+      0%, 70%, 100% { opacity: 0.25; transform: translateY(0); }
+      35% { opacity: 1; transform: translateY(-2px); }
+    }
+
+    /* ----------------------------------------------------------------
+       Bottom: status, the question box with Run / Clear, terminal command
+    ---------------------------------------------------------------- */
     .ai-status {
-      font-size: 0.78rem;
-      min-height: 1.1em;
+      font-size: 0.74rem;
       color: var(--accent);
     }
+    .ai-status:empty { display: none; }
     .ai-status[data-type="error"] {
       color: #e87070;
     }
@@ -847,50 +1252,94 @@ function injectStyles(): void {
       color: #7ec8a0;
     }
 
-    /* The conversation: one block per question, oldest first */
-    .ai-result {
-      font-size: 0.875rem;
-      line-height: 1.65;
+    .ai-textarea {
+      display: block;
+      width: 100%;
+      min-height: 2.1rem;
+      padding: 0.45rem 0.65rem;
+      background: var(--surface2);
       color: var(--text);
-      display: flex;
-      flex-direction: column;
-      gap: 0.9rem;
-      padding: 0.1rem 0;
-    }
-    .ai-turn-ask {
+      border: 1px solid var(--border);
+      border-radius: 10px;
       font-size: 0.8rem;
-      font-weight: 600;
-      color: var(--accent);
-      padding-left: 0.55rem;
-      border-left: 2px solid var(--accent);
-      margin-bottom: 0.3rem;
-      white-space: pre-wrap;
-      word-break: break-word;
+      resize: none;
+      overflow-y: hidden;
+      font-family: "Avenir Next", Avenir, "Segoe UI Variable Text", "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+      line-height: 1.5;
+      transition: border-color 0.15s;
+      scrollbar-width: thin;
     }
-    .ai-turn-answer {
-      white-space: pre-wrap;
-      word-break: break-word;
+    .ai-textarea:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+    .ai-textarea::placeholder {
+      color: var(--text-muted);
+      opacity: 0.55;
     }
 
-    /* The command that opens this conversation in a terminal */
-    .ai-resume {
+    /* One slim line of actions under the box */
+    .ai-actions {
       display: flex;
-      flex-direction: column;
-      gap: 0.35rem;
-      padding-top: 0.7rem;
-      border-top: 1px solid var(--border);
-    }
-    .ai-resume-row {
-      display: flex;
-      gap: 0.4rem;
-    }
-    .ai-resume-command {
-      flex: 1;
+      align-items: center;
+      gap: 0.45rem;
       min-width: 0;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 0.72rem;
     }
-    .ai-resume-copy, #ai-resume-copy { padding: 0.25rem 0.6rem; }
+    .ai-btn-secondary,
+    .ai-btn-primary {
+      flex-shrink: 0;
+      padding: 0.22rem 0.7rem;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 0.74rem;
+      line-height: 1.4;
+    }
+    .ai-btn-secondary {
+      background: transparent;
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    .ai-btn-secondary:hover:not(:disabled) { background: var(--surface2); }
+    .ai-btn-primary {
+      background: var(--accent);
+      color: var(--surface);
+      border: 1px solid var(--accent);
+      font-weight: 700;
+      padding-left: 1rem;
+      padding-right: 1rem;
+      transition: filter 0.15s;
+    }
+    .ai-btn-primary:hover:not(:disabled) { filter: brightness(1.1); }
+    .ai-btn-secondary:disabled,
+    .ai-btn-primary:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    /* "Continue in a terminal": a quiet text link that copies the command */
+    .ai-resume { display: inline-flex; flex-shrink: 0; }
+    .ai-actions { justify-content: flex-end; }
+    .ai-actions .ai-resume { margin-right: auto; }
+    .ai-btn-link {
+      background: none;
+      border: none;
+      padding: 0.2rem 0.2rem;
+      color: var(--text-muted);
+      font-size: 0.7rem;
+      cursor: pointer;
+      text-decoration: underline dotted;
+      text-underline-offset: 3px;
+      white-space: nowrap;
+    }
+    .ai-btn-link:hover { color: var(--text); }
+    /* The command itself is never shown; it is kept off-screen for copying */
+    .ai-resume-command {
+      position: absolute;
+      left: -9999px;
+      width: 1px;
+      height: 1px;
+      opacity: 0;
+    }
   `;
   document.head.appendChild(style);
 }

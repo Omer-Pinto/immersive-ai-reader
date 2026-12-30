@@ -15,6 +15,7 @@
  */
 import type { Reader } from "../core/reader.js";
 import {
+  reportClientError,
   getNarrationPlan,
   getNarrationVoices,
   pageChunkUrl,
@@ -55,6 +56,13 @@ export interface NarrationPanelController {
   /** Stop playback and unbind (e.g. when returning to the Library). */
   reset(): void;
   /**
+   * After a page refresh: if this tab was listening to the book just bound
+   * with setBook, pick the narration up at the same page and second. Returns
+   * true when it did. (A browser may refuse to start sound without a click;
+   * the narration then waits, paused at that place, for Play.)
+   */
+  resumeSaved(): boolean;
+  /**
    * Notify the panel that the reader has moved to a new page (1-based).
    * Updates the record range defaults and chapter-nav state.
    * Must be called from main.ts onPositionChange.
@@ -70,6 +78,19 @@ export interface NarrationPanelController {
 
 type Status = "idle" | "generating" | "playing" | "paused" | "error";
 
+/** Where this tab is in a narration; kept in session storage across a refresh. */
+const SESSION_KEY = "reader.narration";
+interface SavedNarration {
+  bookId: number;
+  page: number; // 0-based
+  chunk: number;
+  /** Seconds into that chunk. */
+  offset: number;
+  playing: boolean;
+  rate: number;
+  follow: boolean;
+}
+
 interface ChunkState {
   url: string;
   /** Seconds; 0 until the chunk's metadata has been probed. */
@@ -78,6 +99,9 @@ interface ChunkState {
 }
 
 const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 2];
+
+/** How much sound is made ahead of the page being read, in seconds. */
+const AHEAD_SECONDS = 180;
 
 function formatTime(seconds: number): string {
   if (!isFinite(seconds) || isNaN(seconds)) return "0:00";
@@ -178,6 +202,53 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
   function setStatus(s: Status): void {
     status = s;
     updateControls();
+    saveSession();
+  }
+
+  // ------------------------------------------------------------------
+  // The narration survives a page refresh: where it is, is written down as it
+  // plays, and read back by resumeSaved() once the book is open again.
+  // ------------------------------------------------------------------
+  let pendingResume: SavedNarration | null = null;
+
+  function saveSession(): void {
+    try {
+      if (bookId === null || status === "idle" || status === "error") {
+        sessionStorage.removeItem(SESSION_KEY);
+        return;
+      }
+      const saved: SavedNarration = {
+        bookId,
+        page: narratingPage,
+        chunk: currentChunk,
+        offset: srcIsCurrent() ? audio.currentTime || 0 : 0,
+        playing: status !== "paused",
+        rate: playbackRate,
+        follow: followCb.checked,
+      };
+      sessionStorage.setItem(SESSION_KEY, JSON.stringify(saved));
+    } catch { /* storage blocked */ }
+  }
+
+  function readSession(): SavedNarration | null {
+    try {
+      const s = JSON.parse(sessionStorage.getItem(SESSION_KEY) ?? "null") as SavedNarration | null;
+      return s && typeof s.bookId === "number" && s.page >= 0 ? s : null;
+    } catch {
+      return null;
+    }
+  }
+
+  window.addEventListener("pagehide", () => {
+    if (status !== "idle" && status !== "error") saveSession();
+  });
+
+  /** What went wrong, shown beside "Narration error" and sent to the server's log. */
+  let errorDetail = "";
+  function fail(detail: string): void {
+    errorDetail = detail;
+    reportClientError("narration", `book ${bookId} page ${narratingPage + 1} part ${currentChunk + 1}: ${detail}`);
+    setStatus("error");
   }
 
   /** Set status text; clears success styling unless `success` is true. */
@@ -213,7 +284,9 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     if (status === "generating") setStatusText(`Generating page ${narratingPage + 1}…`);
     else if (status === "playing") setStatusText(`Reading page ${narratingPage + 1}`);
     else if (status === "paused") setStatusText(`Paused — page ${narratingPage + 1}`);
-    else if (status === "error") setStatusText("Narration error.");
+    else if (status === "error") {
+      setStatusText(`Narration error on page ${narratingPage + 1}${errorDetail ? `: ${errorDetail}` : ""}. Press Play to try again.`);
+    }
     else setStatusText(bookId === null ? "Open a book to listen." : "");
 
     updateRecordControls(recordJobId !== null);
@@ -466,6 +539,14 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
    */
   function probeChunk(page: number, i: number, token: number): void {
     if (bookId === null || token !== loadToken) return;
+    if (i >= chunkCount && chunkCount > 0) {
+      // The whole page is made: go on making the sound of what comes next.
+      if (aheadToken !== token) {
+        aheadToken = token;
+        void makeAhead(page + 1, token, AHEAD_SECONDS);
+      }
+      return;
+    }
     if (i < 0 || i >= chunkCount) return;
     const existing = chunks[i];
     if (existing?.ready) {
@@ -496,11 +577,55 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     };
     const onErr = (): void => {
       cleanup();
-      // Leave un-ready; retried when actually needed (ended handler re-probes).
+      if (token !== loadToken) return;
+      // The listener is waiting for exactly this part: say so, instead of
+      // showing "Generating…" for ever. Otherwise leave it un-ready; it is
+      // asked for again when it is actually needed.
+      if (waitingForChunk === i) {
+        waitingForChunk = null;
+        currentChunk = i;
+        fail("the sound for the next part could not be made");
+      }
     };
     probe.addEventListener("loadedmetadata", onMeta);
     probe.addEventListener("error", onErr);
     probe.src = url;
+  }
+
+  /**
+   * Keep making sound past the page being read, so a page turn does not wait
+   * for the voice: once the current page is fully made, the pieces of the next
+   * page(s) are asked for, one after the other, until about AHEAD_SECONDS of
+   * sound lies ahead. The server keeps every piece it makes, so when the
+   * listener gets there it plays at once. Stops as soon as the listener jumps
+   * elsewhere (the token changes) — the new place starts its own.
+   */
+  let aheadToken = -1;
+  async function makeAhead(page: number, token: number, budget: number): Promise<void> {
+    const id = bookId;
+    while (id !== null && id === bookId && token === loadToken && page < pageCount && budget > 0) {
+      let count = 0;
+      try {
+        count = (await getNarrationPlan(id, page, voice)).chunk_count;
+      } catch (err: unknown) {
+        if (!String(err).includes("422")) return; // not "a page with no text": stop quietly
+      }
+      for (let i = 0; i < count && budget > 0; i++) {
+        if (token !== loadToken || id !== bookId) return;
+        try {
+          const res = await fetch(pageChunkUrl(id, page, i, voice));
+          if (!res.ok) return;
+          const bytes = (await res.arrayBuffer()).byteLength;
+          // WAV here is 24 kHz, 16-bit, one channel: 48 000 bytes a second.
+          // Other formats are compressed; count a typical piece.
+          const isWav = (res.headers.get("Content-Type") ?? "").includes("wav");
+          budget -= isWav ? bytes / 48000 : 10;
+        } catch {
+          return;
+        }
+      }
+      page++;
+    }
   }
 
   function showPage(page: number): void {
@@ -509,7 +634,7 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     if (followCb.checked) view?.goToPage(page + 1);
   }
 
-  function loadPage(page: number, auto: boolean): void {
+  function loadPage(page: number, auto: boolean, startAt?: { chunk: number; offset: number }): void {
     if (bookId === null) return;
     const token = ++loadToken;
 
@@ -529,7 +654,8 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     setElapsed(0);
     durationEl.textContent = "0:00";
 
-    getNarrationPlan(bookId, page)
+    const id = bookId;
+    getNarrationPlan(id, page, voice)
       .then((plan) => {
         if (token !== loadToken) return;
         chunkCount = plan.chunk_count;
@@ -537,8 +663,24 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
           advancePastEmptyPage(page);
           return;
         }
-        playChunk(0, auto);
-        probeChunk(page, 1, token);
+        // Parts the server has already made come with their length, so a made
+        // page shows its full length from the first second.
+        (plan.durations ?? []).forEach((d, i) => {
+          if (typeof d === "number" && d > 0 && i < chunkCount) {
+            chunks[i] = { url: pageChunkUrl(id, page, i, voice), duration: d, ready: true };
+          }
+        });
+        recomputeDuration();
+        if (startAt && startAt.chunk < chunkCount) {
+          // Pick up inside the page: the earlier parts are probed too, so the
+          // time bar knows how long they are.
+          pendingSeekOffset = startAt.offset;
+          playChunk(startAt.chunk, auto);
+          probeChunk(page, 0, token);
+        } else {
+          playChunk(0, auto);
+          probeChunk(page, 1, token);
+        }
       })
       .catch((err: unknown) => {
         if (token !== loadToken) return;
@@ -546,7 +688,7 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
           advancePastEmptyPage(page);
           return;
         }
-        setStatus("error");
+        fail(`the server did not answer for this page (${err instanceof Error ? err.message : String(err)})`);
       });
   }
 
@@ -593,9 +735,15 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     }
   });
 
+  let lastSessionSave = 0;
   audio.addEventListener("timeupdate", () => {
     if (scrubbing) return; // don't fight a drag
     setElapsed(cumulativeBefore(currentChunk) + audio.currentTime);
+    const now = Date.now();
+    if (now - lastSessionSave > 2000) {
+      lastSessionSave = now;
+      saveSession();
+    }
   });
 
   audio.addEventListener("ended", () => {
@@ -622,7 +770,8 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
 
   audio.addEventListener("error", () => {
     if (!srcIsCurrent()) return;
-    setStatus("error");
+    const e = audio.error;
+    fail(`the sound for this part could not be loaded${e ? ` (${e.message || `media error ${e.code}`})` : ""}`);
   });
 
   // ------------------------------------------------------------------
@@ -809,6 +958,9 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
 
   return {
     setBook(id: number, count: number): void {
+      // Read what this tab was listening to BEFORE stopping wipes it.
+      const saved = readSession();
+      pendingResume = saved && saved.bookId === id && saved.page < count ? saved : null;
       stopPlayback("");
       bookId = id;
       pageCount = count;
@@ -821,7 +973,20 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
       delete recordToEl.dataset["userSet"];
       updateControls();
     },
+    resumeSaved(): boolean {
+      const saved = pendingResume;
+      pendingResume = null;
+      if (!saved || bookId !== saved.bookId) return false;
+      followCb.checked = saved.follow;
+      if (SPEED_OPTIONS.includes(saved.rate)) {
+        rateSel.value = String(saved.rate);
+        playbackRate = saved.rate;
+      }
+      loadPage(saved.page, saved.playing, { chunk: saved.chunk, offset: saved.offset });
+      return true;
+    },
     reset(): void {
+      pendingResume = null;
       clearRecordPoll();
       recordJobId = null;
       stopPlayback("");
@@ -942,13 +1107,17 @@ function injectStyles(): void {
       flex-direction: column;
     }
 
-    /* ---- Single row: NEVER wraps ---- */
+    /* ---- One row while there is room; when the reader column is narrow (a
+       side panel is open) the controls wrap onto more lines instead of
+       spilling over the panel beside it. ---- */
     .narrate-row--single {
       display: flex;
       align-items: center;
-      flex-wrap: nowrap;
+      flex-wrap: wrap;
       gap: 0.35rem;
       min-height: 2.5rem;
+      min-width: 0;
+      padding: 0.3rem 0;
     }
 
     /* ---- Left nav slot ---- */
@@ -1051,8 +1220,9 @@ function injectStyles(): void {
       display: inline-flex;
       align-items: center;
       gap: 0.3rem;
-      flex-shrink: 0;
-      flex-wrap: nowrap;
+      flex-shrink: 1;
+      min-width: 0;
+      flex-wrap: wrap;
     }
 
     /* Seek slider: the ONE element that grows */

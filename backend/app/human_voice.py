@@ -32,7 +32,7 @@ from typing import Callable
 import numpy as np
 import soundfile as sf
 
-from .tts import _SILENCE_SAMPLES, sentinel_wav, silence_wav, speech_text
+from .tts import _SENTINEL_SILENCE_SAMPLES, _SILENCE_SAMPLES, sentinel_wav, silence_wav, speech_text
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +108,26 @@ class Child:
                 proc.wait()
 
 
+def _m4a_seconds(path: Path) -> float | None:
+    """Length of a kept .m4a, read from its header (the 'mvhd' box: a time
+    scale and a duration in that scale). None when it cannot be read."""
+    try:
+        data = path.read_bytes()
+        at = data.find(b"mvhd")
+        if at == -1:
+            return None
+        body = data[at + 4 :]
+        if body[0] == 1:  # 64-bit times
+            scale = int.from_bytes(body[20:24], "big")
+            length = int.from_bytes(body[24:32], "big")
+        else:
+            scale = int.from_bytes(body[12:16], "big")
+            length = int.from_bytes(body[16:20], "big")
+        return length / scale if scale else None
+    except (OSError, IndexError):
+        return None
+
+
 def _m4a_samples(path: Path) -> np.ndarray:
     """A kept .m4a back as samples (for Record, which writes one MP3)."""
     with tempfile.TemporaryDirectory(prefix="reader-voice-") as d:
@@ -177,6 +197,18 @@ class HumanVoice:
         if not path.exists():
             self._make(book_id, words, path, waiting=True)
         return path.read_bytes(), "audio/mp4"
+
+    def chunk_seconds(self, book_id: int, chunk_text: str) -> float | None:
+        """Length in seconds of a chunk whose sound is already made; None when
+        it still has to be made. Pauses are always known."""
+        samples = _SENTINEL_SILENCE_SAMPLES.get(chunk_text)
+        if samples is not None:
+            return samples / SAMPLE_RATE
+        words = speech_text(chunk_text).strip()
+        if not _HAS_WORD.search(words):
+            return _SILENCE_SAMPLES / SAMPLE_RATE
+        path = self._path(book_id, words)
+        return _m4a_seconds(path) if path.exists() else None
 
     def _make(self, book_id: int, words: str, path: Path, *, waiting: bool) -> None:
         if waiting:

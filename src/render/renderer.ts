@@ -948,6 +948,26 @@ export async function initReader(
     });
   });
 
+  // Letting go of a selection: a plain click on the page (no drag, so nothing
+  // new is selected) or Escape removes the highlight. Clicking elsewhere — the
+  // question box, a button — keeps it, as before.
+  // (The browser itself does not drop a selection on a click in the page's
+  // margins, which are not selectable — so "no drag" is measured here.)
+  let pressAt: { x: number; y: number } | null = null;
+  safeCanvasContainer.addEventListener("pointerdown", (e) => {
+    pressAt = e.button === 0 ? { x: e.clientX, y: e.clientY } : null;
+  });
+  safeCanvasContainer.addEventListener("click", (e) => {
+    const press = pressAt;
+    pressAt = null;
+    if (!press || !safePageScroll.querySelector(".selection-mark")) return;
+    const moved = Math.hypot(e.clientX - press.x, e.clientY - press.y);
+    if (moved < 4) clearSelection();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && safePageScroll.querySelector(".selection-mark")) clearSelection();
+  });
+
   return {
     reader,
     goToPage: publicGoToPage,
