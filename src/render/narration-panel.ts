@@ -15,6 +15,7 @@
  */
 import type { Reader } from "../core/reader.js";
 import {
+  reportClientError,
   getNarrationPlan,
   getNarrationVoices,
   pageChunkUrl,
@@ -55,6 +56,13 @@ export interface NarrationPanelController {
   /** Stop playback and unbind (e.g. when returning to the Library). */
   reset(): void;
   /**
+   * After a page refresh: if this tab was listening to the book just bound
+   * with setBook, pick the narration up at the same page and second. Returns
+   * true when it did. (A browser may refuse to start sound without a click;
+   * the narration then waits, paused at that place, for Play.)
+   */
+  resumeSaved(): boolean;
+  /**
    * Notify the panel that the reader has moved to a new page (1-based).
    * Updates the record range defaults and chapter-nav state.
    * Must be called from main.ts onPositionChange.
@@ -69,6 +77,19 @@ export interface NarrationPanelController {
 }
 
 type Status = "idle" | "generating" | "playing" | "paused" | "error";
+
+/** Where this tab is in a narration; kept in session storage across a refresh. */
+const SESSION_KEY = "reader.narration";
+interface SavedNarration {
+  bookId: number;
+  page: number; // 0-based
+  chunk: number;
+  /** Seconds into that chunk. */
+  offset: number;
+  playing: boolean;
+  rate: number;
+  follow: boolean;
+}
 
 interface ChunkState {
   url: string;
@@ -178,6 +199,53 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
   function setStatus(s: Status): void {
     status = s;
     updateControls();
+    saveSession();
+  }
+
+  // ------------------------------------------------------------------
+  // The narration survives a page refresh: where it is, is written down as it
+  // plays, and read back by resumeSaved() once the book is open again.
+  // ------------------------------------------------------------------
+  let pendingResume: SavedNarration | null = null;
+
+  function saveSession(): void {
+    try {
+      if (bookId === null || status === "idle" || status === "error") {
+        sessionStorage.removeItem(SESSION_KEY);
+        return;
+      }
+      const saved: SavedNarration = {
+        bookId,
+        page: narratingPage,
+        chunk: currentChunk,
+        offset: srcIsCurrent() ? audio.currentTime || 0 : 0,
+        playing: status !== "paused",
+        rate: playbackRate,
+        follow: followCb.checked,
+      };
+      sessionStorage.setItem(SESSION_KEY, JSON.stringify(saved));
+    } catch { /* storage blocked */ }
+  }
+
+  function readSession(): SavedNarration | null {
+    try {
+      const s = JSON.parse(sessionStorage.getItem(SESSION_KEY) ?? "null") as SavedNarration | null;
+      return s && typeof s.bookId === "number" && s.page >= 0 ? s : null;
+    } catch {
+      return null;
+    }
+  }
+
+  window.addEventListener("pagehide", () => {
+    if (status !== "idle" && status !== "error") saveSession();
+  });
+
+  /** What went wrong, shown beside "Narration error" and sent to the server's log. */
+  let errorDetail = "";
+  function fail(detail: string): void {
+    errorDetail = detail;
+    reportClientError("narration", `book ${bookId} page ${narratingPage + 1} part ${currentChunk + 1}: ${detail}`);
+    setStatus("error");
   }
 
   /** Set status text; clears success styling unless `success` is true. */
@@ -213,7 +281,9 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     if (status === "generating") setStatusText(`Generating page ${narratingPage + 1}…`);
     else if (status === "playing") setStatusText(`Reading page ${narratingPage + 1}`);
     else if (status === "paused") setStatusText(`Paused — page ${narratingPage + 1}`);
-    else if (status === "error") setStatusText("Narration error.");
+    else if (status === "error") {
+      setStatusText(`Narration error on page ${narratingPage + 1}${errorDetail ? `: ${errorDetail}` : ""}. Press Play to try again.`);
+    }
     else setStatusText(bookId === null ? "Open a book to listen." : "");
 
     updateRecordControls(recordJobId !== null);
@@ -509,7 +579,7 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     if (followCb.checked) view?.goToPage(page + 1);
   }
 
-  function loadPage(page: number, auto: boolean): void {
+  function loadPage(page: number, auto: boolean, startAt?: { chunk: number; offset: number }): void {
     if (bookId === null) return;
     const token = ++loadToken;
 
@@ -537,8 +607,16 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
           advancePastEmptyPage(page);
           return;
         }
-        playChunk(0, auto);
-        probeChunk(page, 1, token);
+        if (startAt && startAt.chunk < chunkCount) {
+          // Pick up inside the page: the earlier parts are probed too, so the
+          // time bar knows how long they are.
+          pendingSeekOffset = startAt.offset;
+          playChunk(startAt.chunk, auto);
+          probeChunk(page, 0, token);
+        } else {
+          playChunk(0, auto);
+          probeChunk(page, 1, token);
+        }
       })
       .catch((err: unknown) => {
         if (token !== loadToken) return;
@@ -546,7 +624,7 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
           advancePastEmptyPage(page);
           return;
         }
-        setStatus("error");
+        fail(`the server did not answer for this page (${err instanceof Error ? err.message : String(err)})`);
       });
   }
 
@@ -593,9 +671,15 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     }
   });
 
+  let lastSessionSave = 0;
   audio.addEventListener("timeupdate", () => {
     if (scrubbing) return; // don't fight a drag
     setElapsed(cumulativeBefore(currentChunk) + audio.currentTime);
+    const now = Date.now();
+    if (now - lastSessionSave > 2000) {
+      lastSessionSave = now;
+      saveSession();
+    }
   });
 
   audio.addEventListener("ended", () => {
@@ -622,7 +706,8 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
 
   audio.addEventListener("error", () => {
     if (!srcIsCurrent()) return;
-    setStatus("error");
+    const e = audio.error;
+    fail(`the sound for this part could not be loaded${e ? ` (${e.message || `media error ${e.code}`})` : ""}`);
   });
 
   // ------------------------------------------------------------------
@@ -809,6 +894,9 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
 
   return {
     setBook(id: number, count: number): void {
+      // Read what this tab was listening to BEFORE stopping wipes it.
+      const saved = readSession();
+      pendingResume = saved && saved.bookId === id && saved.page < count ? saved : null;
       stopPlayback("");
       bookId = id;
       pageCount = count;
@@ -821,7 +909,20 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
       delete recordToEl.dataset["userSet"];
       updateControls();
     },
+    resumeSaved(): boolean {
+      const saved = pendingResume;
+      pendingResume = null;
+      if (!saved || bookId !== saved.bookId) return false;
+      followCb.checked = saved.follow;
+      if (SPEED_OPTIONS.includes(saved.rate)) {
+        rateSel.value = String(saved.rate);
+        playbackRate = saved.rate;
+      }
+      loadPage(saved.page, saved.playing, { chunk: saved.chunk, offset: saved.offset });
+      return true;
+    },
     reset(): void {
+      pendingResume = null;
       clearRecordPoll();
       recordJobId = null;
       stopPlayback("");

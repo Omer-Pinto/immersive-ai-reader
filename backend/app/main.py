@@ -16,7 +16,7 @@ import numpy as np
 import pymupdf
 
 logger = logging.getLogger(__name__)
-from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
 
 from . import ai as companion
@@ -30,6 +30,7 @@ from .models import (
     AiModel,
     AiStatusResponse,
     BookResponse,
+    ClientLogRequest,
     ImportBookRequest,
     NarrationPlanResponse,
     NarrationVoice,
@@ -407,7 +408,11 @@ def create_app(
     # ------------------------------------------------------------------
 
     @app.get("/books/{book_id}/file")
-    def get_book_file(book_id: int, db: sqlite3.Connection = Depends(_get_db)):
+    def get_book_file(
+        book_id: int,
+        if_none_match: str | None = Header(None),
+        db: sqlite3.Connection = Depends(_get_db),
+    ):
         row = db.execute(
             "SELECT path FROM books WHERE id = ?", (book_id,)
         ).fetchone()
@@ -418,18 +423,27 @@ def create_app(
         if not pdf_path.exists():
             raise HTTPException(status_code=404, detail="PDF file missing from disk")
 
-        def _iter_pdf():
-            with open(pdf_path, "rb") as f:
-                while chunk := f.read(65536):
-                    yield chunk
+        # Let the browser keep its copy of the book: it stores the file and, on
+        # the next open, only asks "still the same?" (a few bytes) instead of
+        # downloading tens of MB again. "no-cache" = always ask first, so a
+        # replaced file is never served stale.
+        stat = pdf_path.stat()
+        etag = f'"{stat.st_mtime_ns:x}-{stat.st_size:x}"'
+        cache_headers = {"ETag": etag, "Cache-Control": "private, no-cache"}
+        if if_none_match is not None and etag in [
+            tag.strip().removeprefix("W/") for tag in if_none_match.split(",")
+        ]:
+            return Response(status_code=304, headers=cache_headers)
 
-        return StreamingResponse(
-            _iter_pdf(),
+        return FileResponse(
+            path=str(pdf_path),
             media_type="application/pdf",
-            # RFC 5987 form: a header can only carry Latin-1, and book file names
-            # often hold other characters (e.g. the curly quote in "O’Reilly").
             headers={
-                "Content-Disposition": f"inline; filename*=UTF-8''{quote(pdf_path.name)}"
+                **cache_headers,
+                # RFC 5987 form: a header can only carry Latin-1, and book file
+                # names often hold other characters (e.g. the curly quote in
+                # "O’Reilly").
+                "Content-Disposition": f"inline; filename*=UTF-8''{quote(pdf_path.name)}",
             },
         )
 
@@ -995,6 +1009,16 @@ def create_app(
             doc.close()
 
         return hits
+
+    # ------------------------------------------------------------------
+    # Client log — the browser reports what went wrong on its side (e.g. a
+    # narration error), so the server's log tells the whole story of a failure.
+    # ------------------------------------------------------------------
+
+    @app.post("/client-log", status_code=204)
+    def client_log(body: ClientLogRequest):
+        logger.warning("browser reported [%s]: %s", body.where, body.detail)
+        return Response(status_code=204)
 
     # ------------------------------------------------------------------
     # AI companion (summarise / ask) — key stays server-side (ADR-0011)

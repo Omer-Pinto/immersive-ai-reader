@@ -16,6 +16,13 @@ class BookResponse(BaseModel):
     page_count: int
 
 
+class ClientLogRequest(BaseModel):
+    """Something that went wrong in the browser, for the server's log."""
+
+    where: str = Field(..., max_length=80)
+    detail: str = Field(..., max_length=2000)
+
+
 class PositionResponse(BaseModel):
     page: int
 

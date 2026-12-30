@@ -92,6 +92,9 @@ const SUMMARISE_INSTRUCTION =
 /** The panel's width: remembered by the browser, never narrower than MIN_WIDTH,
  *  and it always leaves MIN_READER_WIDTH for the book. Default is in the CSS. */
 const LS_WIDTH = "reader.ai.panelWidth";
+/** Whether the panel was open in this tab: it comes back open after a refresh. */
+const SS_OPEN = "reader.ai.open";
+const RESUME_LABEL = "Continue in a terminal ⧉";
 const MIN_WIDTH = 340;
 const MIN_READER_WIDTH = 320;
 
@@ -225,6 +228,7 @@ export function initSummaryPanel(opts: AiPanelOptions): AiPanelController {
       const panel = container.querySelector<HTMLElement>("#ai-panel");
       if (!panel) return;
       const isOpen = panel.classList.toggle("ai-panel--open");
+      try { sessionStorage.setItem(SS_OPEN, isOpen ? "1" : "0"); } catch { /* storage blocked */ }
       panel.setAttribute("aria-hidden", isOpen ? "false" : "true");
       toggleBtn.setAttribute("aria-expanded", isOpen ? "true" : "false");
       toggleBtn.classList.toggle("ai-toggle--active", isOpen);
@@ -247,6 +251,7 @@ export function initSummaryPanel(opts: AiPanelOptions): AiPanelController {
   const closeBtn = panel.querySelector<HTMLButtonElement>("#ai-panel-close")!;
   closeBtn.addEventListener("click", () => {
     panel.classList.remove("ai-panel--open");
+    try { sessionStorage.setItem(SS_OPEN, "0"); } catch { /* storage blocked */ }
     panel.setAttribute("aria-hidden", "true");
     const toggleBtn = container.querySelector<HTMLElement>("#btn-ai-toggle");
     if (toggleBtn) {
@@ -254,6 +259,18 @@ export function initSummaryPanel(opts: AiPanelOptions): AiPanelController {
       toggleBtn.classList.remove("ai-toggle--active");
     }
   });
+
+  let wasOpen = false;
+  try { wasOpen = sessionStorage.getItem(SS_OPEN) === "1"; } catch { /* storage blocked */ }
+  if (wasOpen) {
+    // Straight to open, without the slide-in.
+    panel.classList.add("ai-panel--resizing", "ai-panel--open");
+    panel.setAttribute("aria-hidden", "false");
+    const toggleBtn = container.querySelector<HTMLElement>("#btn-ai-toggle");
+    toggleBtn?.setAttribute("aria-expanded", "true");
+    toggleBtn?.classList.add("ai-toggle--active");
+    requestAnimationFrame(() => panel.classList.remove("ai-panel--resizing"));
+  }
 
   // ------------------------------------------------------------------
   // Width: drag the panel's left edge; the width is remembered. A double
@@ -419,7 +436,7 @@ export function initSummaryPanel(opts: AiPanelOptions): AiPanelController {
     clearBtn.disabled = running || conversation === null;
     resumeRow.hidden = !conversation?.resumeCommand;
     resumeInput.value = conversation?.resumeCommand ?? "";
-    resumeCopyBtn.textContent = "Copy";
+    resumeCopyBtn.textContent = RESUME_LABEL;
   }
 
   clearBtn.addEventListener("click", () => {
@@ -430,10 +447,9 @@ export function initSummaryPanel(opts: AiPanelOptions): AiPanelController {
     showStatus("Conversation cleared. The next Run starts a new one.", "info");
   });
 
-  resumeInput.addEventListener("focus", () => resumeInput.select());
   resumeCopyBtn.addEventListener("click", () => {
     const text = resumeInput.value;
-    const done = (): void => { resumeCopyBtn.textContent = "Copied"; };
+    const done = (): void => { resumeCopyBtn.textContent = "Copied. Paste it in a terminal"; };
     // The clipboard API exists only on https or localhost; the app is also served over plain http.
     const fallback = (): void => {
       resumeInput.select();
@@ -502,9 +518,13 @@ export function initSummaryPanel(opts: AiPanelOptions): AiPanelController {
   });
 
   // The box grows with what is typed, up to a limit.
+  const MAX_BOX_HEIGHT = 180;
   const fitQuestionBox = (): void => {
     questionInput.style.height = "auto";
-    questionInput.style.height = `${Math.min(questionInput.scrollHeight + 2, 180)}px`;
+    const wanted = questionInput.scrollHeight + 2;
+    questionInput.style.height = `${Math.min(wanted, MAX_BOX_HEIGHT)}px`;
+    // A scrollbar only once the text is taller than the box may grow.
+    questionInput.style.overflowY = wanted > MAX_BOX_HEIGHT ? "auto" : "hidden";
   };
   questionInput.addEventListener("input", fitQuestionBox);
 
@@ -744,26 +764,23 @@ function buildPanelHTML(): string {
       <div class="ai-bottom">
         <div id="ai-status" class="ai-status"></div>
 
-        <!-- ── QUESTION ── The one box, with its actions -->
-        <div class="ai-composer">
-          <textarea
-            id="ai-question"
-            class="ai-textarea"
-            rows="2"
-            placeholder="Ask anything about what you're reading — follow-up questions too. Say nothing and I'll summarise nicely…"
-          ></textarea>
-          <div class="ai-composer-actions">
-            <button id="ai-run-btn" class="ai-btn-primary" title="Enter sends a question · Shift+Enter adds a line">Run</button>
-            <button id="ai-clear-btn" class="ai-btn-secondary" title="Forget this conversation and start a new one" disabled>Clear</button>
-          </div>
-        </div>
-
-        <div id="ai-resume" class="ai-resume" hidden>
-          <span class="ai-group-label">Continue in a terminal</span>
-          <div class="ai-resume-row">
-            <input id="ai-resume-command" class="ai-input ai-resume-command" type="text" readonly aria-label="Command to continue this conversation in a terminal" />
-            <button id="ai-resume-copy" class="ai-btn-secondary">Copy</button>
-          </div>
+        <!-- ── QUESTION ── The one box; its actions sit in one slim line under it -->
+        <textarea
+          id="ai-question"
+          class="ai-textarea"
+          rows="1"
+          placeholder="Ask about what you're reading…"
+        ></textarea>
+        <div class="ai-actions">
+          <span class="ai-actions-hint">Empty box + Run = summary</span>
+          <!-- The same conversation can be continued in a terminal: this
+               copies the command that opens it there. -->
+          <span id="ai-resume" class="ai-resume" hidden>
+            <input id="ai-resume-command" class="ai-resume-command" type="text" readonly tabindex="-1" aria-hidden="true" />
+            <button id="ai-resume-copy" class="ai-btn-link" title="Copies a command. Paste it in a terminal to continue this same conversation there."></button>
+          </span>
+          <button id="ai-clear-btn" class="ai-btn-secondary" title="Forget this conversation and start a new one" disabled>Clear</button>
+          <button id="ai-run-btn" class="ai-btn-primary" title="Enter sends a question · Shift+Enter adds a line">Run</button>
         </div>
       </div>
 
@@ -1229,22 +1246,18 @@ function injectStyles(): void {
       color: #7ec8a0;
     }
 
-    .ai-composer {
-      display: flex;
-      align-items: stretch;
-      gap: 0.5rem;
-    }
     .ai-textarea {
-      flex: 1;
-      min-width: 0;
-      min-height: 3.4rem;
-      padding: 0.5rem 0.65rem;
+      display: block;
+      width: 100%;
+      min-height: 2.1rem;
+      padding: 0.45rem 0.65rem;
       background: var(--surface2);
       color: var(--text);
       border: 1px solid var(--border);
       border-radius: 10px;
       font-size: 0.8rem;
       resize: none;
+      overflow-y: hidden;
       font-family: "Avenir Next", Avenir, "Segoe UI Variable Text", "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
       line-height: 1.5;
       transition: border-color 0.15s;
@@ -1254,66 +1267,80 @@ function injectStyles(): void {
       outline: none;
       border-color: var(--accent);
     }
-    .ai-composer-actions {
+    .ai-textarea::placeholder {
+      color: var(--text-muted);
+      opacity: 0.55;
+    }
+
+    /* One slim line of actions under the box */
+    .ai-actions {
       display: flex;
-      flex-direction: column;
-      gap: 0.35rem;
+      align-items: center;
+      gap: 0.45rem;
+      min-width: 0;
+    }
+    .ai-actions-hint {
+      font-size: 0.68rem;
+      color: var(--text-muted);
+      opacity: 0.6;
+      margin-right: auto;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-width: 0;
+    }
+    .ai-btn-secondary,
+    .ai-btn-primary {
       flex-shrink: 0;
-      width: 4.6rem;
+      padding: 0.22rem 0.7rem;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 0.74rem;
+      line-height: 1.4;
     }
     .ai-btn-secondary {
-      flex-shrink: 0;
-      padding: 0.28rem 0.6rem;
-      background: var(--surface2);
+      background: transparent;
       color: var(--text);
       border: 1px solid var(--border);
-      border-radius: 8px;
-      cursor: pointer;
-      font-size: 0.76rem;
     }
-    .ai-btn-secondary:hover:not(:disabled) { background: var(--border); }
-    .ai-btn-secondary:disabled { opacity: 0.45; cursor: not-allowed; }
+    .ai-btn-secondary:hover:not(:disabled) { background: var(--surface2); }
     .ai-btn-primary {
-      flex: 1;
-      min-width: 0;
-      padding: 0.4rem 0.6rem;
       background: var(--accent);
       color: var(--surface);
-      border: none;
-      border-radius: 8px;
-      cursor: pointer;
-      font-size: 0.88rem;
+      border: 1px solid var(--accent);
       font-weight: 700;
-      letter-spacing: 0.02em;
-      transition: opacity 0.15s, filter 0.15s;
+      padding-left: 1rem;
+      padding-right: 1rem;
+      transition: filter 0.15s;
     }
-    .ai-btn-primary:hover:not(:disabled) {
-      filter: brightness(1.1);
-    }
+    .ai-btn-primary:hover:not(:disabled) { filter: brightness(1.1); }
+    .ai-btn-secondary:disabled,
     .ai-btn-primary:disabled {
       opacity: 0.45;
       cursor: not-allowed;
     }
 
-    /* The command that opens this conversation in a terminal: one line */
-    .ai-resume {
-      display: flex;
-      align-items: center;
-      gap: 0.6rem;
-    }
-    .ai-resume .ai-group-label { white-space: nowrap; }
-    .ai-resume-row {
-      display: flex;
-      gap: 0.4rem;
-      flex: 1;
-      min-width: 0;
-    }
-    .ai-resume-command {
-      flex: 1;
-      min-width: 0;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    /* "Continue in a terminal": a quiet text link that copies the command */
+    .ai-resume { display: inline-flex; flex-shrink: 0; }
+    .ai-btn-link {
+      background: none;
+      border: none;
+      padding: 0.2rem 0.2rem;
+      color: var(--text-muted);
       font-size: 0.7rem;
-      padding: 0.2rem 0.4rem;
+      cursor: pointer;
+      text-decoration: underline dotted;
+      text-underline-offset: 3px;
+      white-space: nowrap;
+    }
+    .ai-btn-link:hover { color: var(--text); }
+    /* The command itself is never shown; it is kept off-screen for copying */
+    .ai-resume-command {
+      position: absolute;
+      left: -9999px;
+      width: 1px;
+      height: 1px;
+      opacity: 0;
     }
   `;
   document.head.appendChild(style);

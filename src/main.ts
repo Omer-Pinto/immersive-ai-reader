@@ -5,7 +5,8 @@ import { initTocPanel } from "./render/toc-panel.js";
 import { initSearchBar } from "./render/search-bar.js";
 import { initLibrary } from "./render/library.js";
 import { initTheme } from "./render/theme.js";
-import { bookFileUrl, getPosition, setPosition, type Book } from "./core/api.js";
+import { bookFileUrl, getPosition, listBooks, setPosition, type Book } from "./core/api.js";
+import { loadBook } from "./core/book-store.js";
 import { parseOutline } from "./core/outline.js";
 
 const appEl = document.querySelector<HTMLDivElement>("#app");
@@ -84,6 +85,70 @@ function persistPosition(readerPage1Based: number): void {
 }
 
 // ------------------------------------------------------------------
+// Surviving a page refresh.
+//   - Which book is open lives in the address ("#book=3"), so a refresh (or a
+//     bookmark) comes back to the book instead of the Library.
+//   - Where exactly the reader was — the page and how far down it — lives in
+//     this tab's session storage, saved as the reader scrolls. It is finer and
+//     fresher than the server's resume position (a page number, saved late).
+// ------------------------------------------------------------------
+const VIEW_KEY = "reader.view";
+
+interface SavedView {
+  bookId: number;
+  page: number; // 1-based
+  /** How far down that page the top of the window was: 0 = its top, 1 = its end. */
+  frac: number;
+}
+
+function bookIdInAddress(): number | null {
+  const m = /^#book=(\d+)$/.exec(location.hash);
+  return m ? Number(m[1]) : null;
+}
+
+function setBookInAddress(id: number | null): void {
+  const url = id === null ? location.pathname + location.search : `#book=${id}`;
+  try { history.replaceState(null, "", url); } catch { /* address stays as is */ }
+}
+
+function pageSlot(page: number): HTMLElement | null {
+  return canvasContainer!.querySelector<HTMLElement>(`.page-slot[data-page="${page}"]`);
+}
+
+function saveView(): void {
+  if (currentBookId === null) return;
+  const page = readerView.reader.position.page;
+  const slot = pageSlot(page);
+  if (!slot || slot.offsetHeight === 0) return;
+  const frac = (canvasContainer!.scrollTop - slot.offsetTop) / slot.offsetHeight;
+  const view: SavedView = { bookId: currentBookId, page, frac: Math.min(Math.max(frac, 0), 1) };
+  try { sessionStorage.setItem(VIEW_KEY, JSON.stringify(view)); } catch { /* storage blocked */ }
+}
+
+function loadView(bookId: number): SavedView | null {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(VIEW_KEY) ?? "null") as SavedView | null;
+    return v && v.bookId === bookId && v.page >= 1 ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function restoreView(view: SavedView): void {
+  readerView.goToPage(view.page);
+  const slot = pageSlot(view.page);
+  if (slot) canvasContainer!.scrollTop = slot.offsetTop + view.frac * slot.offsetHeight;
+}
+
+let viewTimer: ReturnType<typeof setTimeout> | null = null;
+canvasContainer.addEventListener("scroll", () => {
+  if (viewTimer) return;
+  viewTimer = setTimeout(() => { viewTimer = null; saveView(); }, 250);
+});
+// The last word before the page goes away (a refresh).
+window.addEventListener("pagehide", saveView);
+
+// ------------------------------------------------------------------
 // Reader stack (built once; reused for every opened book).
 // ------------------------------------------------------------------
 const tocController = initTocPanel({ container: appBody, readerColumn });
@@ -139,7 +204,10 @@ async function openBook(book: Book): Promise<void> {
   libraryView.hidden = true;
   app.hidden = false;
 
-  currentBookId = book.id;
+  // Read what this tab remembers of this book BEFORE anything scrolls.
+  const savedView = loadView(book.id);
+  currentBookId = null; // nothing is saved while the new book is loading
+  setBookInAddress(book.id);
 
   // Issue #23: display the book title in the reader header.
   showBookTitle(book.title);
@@ -148,10 +216,11 @@ async function openBook(book: Book): Promise<void> {
   // sees the previous book's content during the fetch + arrayBuffer round-trip.
   readerView.beginLoading();
 
-  // Fetch the stored PDF bytes from the backend and render them.
-  const res = await fetch(bookFileUrl(book.id));
-  const bytes = new Uint8Array(await res.arrayBuffer());
+  // The book's bytes: the browser's own kept copy when the server says it is
+  // unchanged, a download otherwise (see core/book-store.ts).
+  const { bytes } = await loadBook(bookFileUrl(book.id));
   await readerView.openBytes(bytes);
+  currentBookId = book.id;
 
   // Bind narration to this book and resume the saved reading position.
   narration.setBook(book.id, book.page_count);
@@ -168,15 +237,27 @@ async function openBook(book: Book): Promise<void> {
       .catch(() => { /* no outline → chapter modes fall back to current page */ });
   }
 
-  try {
-    const pos = await getPosition(book.id); // 0-based
-    if (pos.page > 0) readerView.goToPage(pos.page + 1);
-  } catch {
-    /* no saved position → start at page 1 */
+  if (savedView) {
+    // A refresh of this tab: back to the same page, the same distance down it.
+    restoreView(savedView);
+  } else {
+    try {
+      const pos = await getPosition(book.id); // 0-based
+      if (pos.page > 0) readerView.goToPage(pos.page + 1);
+    } catch {
+      /* no saved position → start at page 1 */
+    }
   }
+
+  // Was this tab listening to this book when it was refreshed? Pick it up at
+  // the same place. With Follow on, the narration scrolls the reader to its
+  // page; put the window back where it was afterwards.
+  if (narration.resumeSaved() && savedView) restoreView(savedView);
 }
 
 function returnToLibrary(): void {
+  setBookInAddress(null);
+  try { sessionStorage.removeItem(VIEW_KEY); } catch { /* storage blocked */ }
   narration.reset();
   companion.setBook(null);
   currentBookId = null;
@@ -201,3 +282,21 @@ openInput?.addEventListener("change", () => {
     app.hidden = false;
   }
 });
+
+// ------------------------------------------------------------------
+// A refresh (or a link) with a book in the address: open it straight away,
+// without showing the Library first.
+// ------------------------------------------------------------------
+const bookToReopen = bookIdInAddress();
+if (bookToReopen !== null) {
+  libraryView.hidden = true;
+  app.hidden = false;
+  readerView.beginLoading();
+  try {
+    const book = (await listBooks()).find((b) => b.id === bookToReopen);
+    if (!book) throw new Error("the book is no longer in the Library");
+    await openBook(book);
+  } catch {
+    returnToLibrary();
+  }
+}
