@@ -151,9 +151,12 @@ test.describe("AI panel — presence", () => {
     await showReader(page);
     const box = page.locator("#ai-question");
     await expect(box).toBeVisible();
-    // One short line in the box; the summarise-by-default hint sits under it.
+    // One short line in the box; the button says what it will do: an empty
+    // box summarises, a typed one asks.
     await expect(box).toHaveAttribute("placeholder", /what you're reading/i);
-    await expect(page.locator(".ai-actions-hint")).toHaveText(/empty box.*summary/i);
+    await expect(page.locator("#ai-run-btn")).toHaveText("Summarise");
+    await box.fill("Why?");
+    await expect(page.locator("#ai-run-btn")).toHaveText("Ask");
   });
 
   test("there are no Summarize/Ask mode radios (one box now)", async ({ page }) => {

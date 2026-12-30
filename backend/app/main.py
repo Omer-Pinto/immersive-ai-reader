@@ -22,6 +22,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from . import ai as companion
 from .database import init_db
 from .extraction import extract_narration_text, extract_page_raw_text
+from .page_text import page_narration_text as whole_sentence_page_text
 from .human_voice import VOICE_ID as OMER_VOICE
 from .human_voice import HumanVoice
 from .models import (
@@ -682,7 +683,7 @@ def create_app(
         pdf_path, page_count = _get_book_path_and_count(book_id, db)
         _validate_page(page, page_count)
 
-        text = extract_narration_text(pdf_path, page, page)
+        text = whole_sentence_page_text(extract_narration_text, pdf_path, page, page_count)
         return PageNarrationTextResponse(page=page, text=text)
 
     # ------------------------------------------------------------------
@@ -704,7 +705,7 @@ def create_app(
         pdf_path, page_count = _get_book_path_and_count(book_id, db)
         _validate_page(page, page_count)
 
-        text = extract_narration_text(pdf_path, page, page)
+        text = whole_sentence_page_text(extract_narration_text, pdf_path, page, page_count)
         if not text.strip():
             raise HTTPException(
                 status_code=422,
@@ -747,7 +748,7 @@ def create_app(
         pdf_path, page_count = _get_book_path_and_count(book_id, db)
         _validate_page(page, page_count)
 
-        text = extract_narration_text(pdf_path, page, page)
+        text = whole_sentence_page_text(extract_narration_text, pdf_path, page, page_count)
         if not text.strip():
             raise HTTPException(
                 status_code=422,
@@ -774,7 +775,7 @@ def create_app(
         pdf_path, page_count = _get_book_path_and_count(book_id, db)
         _validate_page(page, page_count)
 
-        text = extract_narration_text(pdf_path, page, page)
+        text = whole_sentence_page_text(extract_narration_text, pdf_path, page, page_count)
         if not text.strip():
             raise HTTPException(
                 status_code=422,
@@ -789,7 +790,7 @@ def create_app(
                 """What follows this chunk: the rest of its page, then the next page(s)."""
                 todo = [(book_id, c) for c in chunks[i + 1 :]]
                 for pg in range(page + 1, min(page + 1 + _AHEAD_PAGES, page_count)):
-                    pg_text = extract_narration_text(pdf_path, pg, pg)
+                    pg_text = whole_sentence_page_text(extract_narration_text, pdf_path, pg, page_count)
                     if pg_text.strip():
                         todo += [(book_id, c) for c in _tts.chunks(pg_text)]
                 return todo

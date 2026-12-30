@@ -100,6 +100,9 @@ interface ChunkState {
 
 const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 2];
 
+/** How much sound is made ahead of the page being read, in seconds. */
+const AHEAD_SECONDS = 180;
+
 function formatTime(seconds: number): string {
   if (!isFinite(seconds) || isNaN(seconds)) return "0:00";
   const m = Math.floor(seconds / 60);
@@ -536,6 +539,14 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
    */
   function probeChunk(page: number, i: number, token: number): void {
     if (bookId === null || token !== loadToken) return;
+    if (i >= chunkCount && chunkCount > 0) {
+      // The whole page is made: go on making the sound of what comes next.
+      if (aheadToken !== token) {
+        aheadToken = token;
+        void makeAhead(page + 1, token, AHEAD_SECONDS);
+      }
+      return;
+    }
     if (i < 0 || i >= chunkCount) return;
     const existing = chunks[i];
     if (existing?.ready) {
@@ -566,11 +577,55 @@ export function initNarrationPanel(opts: NarrationPanelOptions): NarrationPanelC
     };
     const onErr = (): void => {
       cleanup();
-      // Leave un-ready; retried when actually needed (ended handler re-probes).
+      if (token !== loadToken) return;
+      // The listener is waiting for exactly this part: say so, instead of
+      // showing "Generating…" for ever. Otherwise leave it un-ready; it is
+      // asked for again when it is actually needed.
+      if (waitingForChunk === i) {
+        waitingForChunk = null;
+        currentChunk = i;
+        fail("the sound for the next part could not be made");
+      }
     };
     probe.addEventListener("loadedmetadata", onMeta);
     probe.addEventListener("error", onErr);
     probe.src = url;
+  }
+
+  /**
+   * Keep making sound past the page being read, so a page turn does not wait
+   * for the voice: once the current page is fully made, the pieces of the next
+   * page(s) are asked for, one after the other, until about AHEAD_SECONDS of
+   * sound lies ahead. The server keeps every piece it makes, so when the
+   * listener gets there it plays at once. Stops as soon as the listener jumps
+   * elsewhere (the token changes) — the new place starts its own.
+   */
+  let aheadToken = -1;
+  async function makeAhead(page: number, token: number, budget: number): Promise<void> {
+    const id = bookId;
+    while (id !== null && id === bookId && token === loadToken && page < pageCount && budget > 0) {
+      let count = 0;
+      try {
+        count = (await getNarrationPlan(id, page)).chunk_count;
+      } catch (err: unknown) {
+        if (!String(err).includes("422")) return; // not "a page with no text": stop quietly
+      }
+      for (let i = 0; i < count && budget > 0; i++) {
+        if (token !== loadToken || id !== bookId) return;
+        try {
+          const res = await fetch(pageChunkUrl(id, page, i, voice));
+          if (!res.ok) return;
+          const bytes = (await res.arrayBuffer()).byteLength;
+          // WAV here is 24 kHz, 16-bit, one channel: 48 000 bytes a second.
+          // Other formats are compressed; count a typical piece.
+          const isWav = (res.headers.get("Content-Type") ?? "").includes("wav");
+          budget -= isWav ? bytes / 48000 : 10;
+        } catch {
+          return;
+        }
+      }
+      page++;
+    }
   }
 
   function showPage(page: number): void {

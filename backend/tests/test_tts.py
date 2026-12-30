@@ -457,3 +457,43 @@ def test_heading_voice_tag_stripped_before_synthesis(tmp_path: Path) -> None:
     assert voice_arg == HEADING_VOICE, (
         f"Expected heading voice {HEADING_VOICE!r}, got {voice_arg!r}"
     )
+
+
+# ---------------------------------------------------------------------------
+# Whole sentences: no cut mid-sentence, no "1. 3", no cut at the page turn
+# ---------------------------------------------------------------------------
+
+
+def test_section_numbers_and_decimals_are_not_split():
+    from app.tts import _split_into_chunks
+
+    chunks = _split_into_chunks("It ends here. 1.3 Walkthrough of a Recipe. Then GPT-4.5 was released in 2025.")
+    joined = " ".join(chunks)
+    assert "1.3 Walkthrough" in joined and "GPT-4.5 was" in joined
+    assert "1. 3" not in joined and "4. 5" not in joined
+
+
+def test_a_long_sentence_stays_whole_when_the_model_has_room():
+    from app.tts import _PHONEME_CEILING, _split_into_chunks
+
+    long_sentence = "The reward model learns which features matter, " + "and it scores every piece of input text, " * 4 + "so that the result is good."
+    chunks = _split_into_chunks("Short one. " + long_sentence, phoneme_ceiling=120, sentence_ceiling=_PHONEME_CEILING)
+    assert long_sentence in chunks
+
+
+def test_a_sentence_too_long_for_the_model_is_cut_at_a_clause_mark():
+    from app.tts import _split_into_chunks
+
+    sentence = "First we train the base model on a large pile of text, then we tune it on carefully written questions and answers, and finally we let people rank its answers."
+    chunks = _split_into_chunks(sentence, phoneme_ceiling=80)
+    assert len(chunks) > 1
+    assert all(c.endswith((",", ".")) for c in chunks)
+    assert " ".join(chunks) == sentence
+
+
+def test_a_short_block_without_an_end_mark_is_closed_like_a_heading():
+    from app.tts import _close_heading_like_blocks
+
+    out = _close_heading_like_blocks("It ends here.\n\n1.3 Walkthrough of a Recipe\n\nTo set the stage, we begin and make it")
+    assert "1.3 Walkthrough of a Recipe.\n\n" in out
+    assert out.endswith("make it")  # the page's last block may run on to the next page

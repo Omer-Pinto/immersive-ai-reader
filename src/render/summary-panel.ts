@@ -525,7 +525,14 @@ export function initSummaryPanel(opts: AiPanelOptions): AiPanelController {
     questionInput.style.height = `${Math.min(wanted, MAX_BOX_HEIGHT)}px`;
     // A scrollbar only once the text is taller than the box may grow.
     questionInput.style.overflowY = wanted > MAX_BOX_HEIGHT ? "auto" : "hidden";
+    // The button says what it will do: an empty box summarises, a typed one asks.
+    const asking = questionInput.value.trim() !== "";
+    runBtn.textContent = asking ? "Ask" : "Summarise";
+    runBtn.title = asking
+      ? "Ask this about the chosen text · Enter sends, Shift+Enter adds a line"
+      : "Summarise the chosen text · type a question to ask one instead";
   };
+  fitQuestionBox();
   questionInput.addEventListener("input", fitQuestionBox);
 
   async function handleRun(): Promise<void> {
@@ -772,7 +779,6 @@ function buildPanelHTML(): string {
           placeholder="Ask about what you're reading…"
         ></textarea>
         <div class="ai-actions">
-          <span class="ai-actions-hint">Empty box + Run = summary</span>
           <!-- The same conversation can be continued in a terminal: this
                copies the command that opens it there. -->
           <span id="ai-resume" class="ai-resume" hidden>
@@ -780,7 +786,7 @@ function buildPanelHTML(): string {
             <button id="ai-resume-copy" class="ai-btn-link" title="Copies a command. Paste it in a terminal to continue this same conversation there."></button>
           </span>
           <button id="ai-clear-btn" class="ai-btn-secondary" title="Forget this conversation and start a new one" disabled>Clear</button>
-          <button id="ai-run-btn" class="ai-btn-primary" title="Enter sends a question · Shift+Enter adds a line">Run</button>
+          <button id="ai-run-btn" class="ai-btn-primary"></button>
         </div>
       </div>
 
@@ -1279,16 +1285,6 @@ function injectStyles(): void {
       gap: 0.45rem;
       min-width: 0;
     }
-    .ai-actions-hint {
-      font-size: 0.68rem;
-      color: var(--text-muted);
-      opacity: 0.6;
-      margin-right: auto;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      min-width: 0;
-    }
     .ai-btn-secondary,
     .ai-btn-primary {
       flex-shrink: 0;
@@ -1322,6 +1318,8 @@ function injectStyles(): void {
 
     /* "Continue in a terminal": a quiet text link that copies the command */
     .ai-resume { display: inline-flex; flex-shrink: 0; }
+    .ai-actions { justify-content: flex-end; }
+    .ai-actions .ai-resume { margin-right: auto; }
     .ai-btn-link {
       background: none;
       border: none;

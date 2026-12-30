@@ -214,8 +214,30 @@ def speech_text(chunk_text: str) -> str:
     return m.group(2) if m else chunk_text
 
 
-# Sentence-boundary split pattern: split after . ! ? or a newline.
-_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?\n])\s*")
+# Sentence-boundary split pattern: split after . ! ? when white space follows,
+# or at a newline. A mark with no space after it is not a sentence end: "1.3",
+# "GPT-4.5" and "5.2" stay whole (they were read "one. three", "five... two").
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|(?<=\n)\s*")
+
+# Where a sentence too long for one chunk may be cut: after a comma, semicolon,
+# colon or dash. The voice keeps a "more is coming" tone there, while a cut at
+# an arbitrary word sounded like a full stop in the middle of the sentence.
+_CLAUSE_SPLIT_RE = re.compile(r"(?<=[,;:—–])\s+")
+
+# A short block with no end mark that is followed by another block: a heading
+# the extractor did not recognise ("1.3 Walkthrough of an RLHF Recipe"). It gets
+# a full stop so the voice ends it instead of running into the next paragraph.
+_BLOCK_BREAK_RE = re.compile(r"\n\s*\n")
+_HEADING_LIKE_MAX_CHARS = 90
+
+
+def _close_heading_like_blocks(text: str) -> str:
+    blocks = _BLOCK_BREAK_RE.split(text)
+    for i, block in enumerate(blocks[:-1]):  # never the last: it may run on to the next page
+        b = block.rstrip()
+        if b and len(b) <= _HEADING_LIKE_MAX_CHARS and b[-1].isalnum() and (b[0].isupper() or b[0].isdigit()):
+            blocks[i] = b + "."
+    return "\n\n".join(blocks)
 
 # Dot-leader pattern: two or more ". " sequences (TOC page-number leaders).
 # These are visual artifacts from the PDF TOC and should be stripped before TTS.
@@ -421,6 +443,7 @@ def _split_into_chunks(
     phoneme_ceiling: int = _PHONEME_CEILING,
     lang: str = DEFAULT_LANG,
     lead_phoneme_ceilings: tuple[int, ...] = (),
+    sentence_ceiling: int | None = None,
 ) -> list[str]:
     """Split *text* into chunks safe for Kokoro's phoneme token limit.
 
@@ -429,6 +452,13 @@ def _split_into_chunks(
     ``lead_phoneme_ceilings[i]`` — so streaming playback can start fast and ramp
     up; every later chunk uses the full *phoneme_ceiling*.  Default (empty)
     packs every chunk to *phoneme_ceiling* — unchanged for direct callers/tests.
+
+    *sentence_ceiling* (default: *phoneme_ceiling*) is how long ONE sentence may
+    be and still stay whole, as a chunk of its own. Streaming packs several
+    sentences only up to a small *phoneme_ceiling* (fast start), but lets a
+    single long sentence use the model's full room, so it is not cut in two.
+    A sentence longer even than that is cut at a comma / semicolon / colon /
+    dash where one exists, and only as a last resort at an arbitrary word.
 
     Strategy (in priority order):
     1. Split on sentence boundaries (.  !  ?  newline) and greedily pack
@@ -498,24 +528,45 @@ def _split_into_chunks(
                 _flush()
                 current = part
                 current_ph = part_ph
+        elif part_ph < (sentence_ceiling or phoneme_ceiling) and len(part) <= cap:
+            # One long sentence: too big to share a chunk, small enough for the
+            # model. It stays whole, as a chunk of its own.
+            _flush()
+            chunks.append(part)
         else:
-            # Part itself exceeds a limit — flush, then word-split.
+            # Part itself exceeds a limit — flush, then split it: at clause
+            # marks first (the voice sounds unfinished there, as it should),
+            # and inside a clause that is still too long, at words.
             _flush()
 
-            # Step 2: word-level greedy packing
-            words = part.split()
-            for word in words:
-                word_ph = _phoneme_len(word, lang)
-                if word_ph < phoneme_ceiling and len(word) <= cap:
-                    if not _try_pack(word, word_ph):
+            for clause in _CLAUSE_SPLIT_RE.split(part):
+                clause = clause.strip()
+                if not clause:
+                    continue
+                clause_ph = _phoneme_len(clause, lang)
+                if clause_ph < phoneme_ceiling and len(clause) <= cap:
+                    if not _try_pack(clause, clause_ph):
                         _flush()
-                        current = word
-                        current_ph = word_ph
-                else:
-                    # Step 3: hard char-split for a pathologically long token
-                    _flush()
-                    for i in range(0, len(word), cap):
-                        chunks.append(word[i: i + cap])
+                        current = clause
+                        current_ph = clause_ph
+                    continue
+
+                # Step 2: word-level greedy packing
+                for word in clause.split():
+                    word_ph = _phoneme_len(word, lang)
+                    if word_ph < phoneme_ceiling and len(word) <= cap:
+                        if not _try_pack(word, word_ph):
+                            _flush()
+                            current = word
+                            current_ph = word_ph
+                    else:
+                        # Step 3: hard char-split for a pathologically long token
+                        _flush()
+                        for i in range(0, len(word), cap):
+                            chunks.append(word[i: i + cap])
+            # The next sentence starts its own chunk: the cut sentence's last
+            # piece is not padded with the start of another.
+            _flush()
 
     _flush()
     return chunks
@@ -722,12 +773,13 @@ class TTSService:
 
                 elif g4:
                     # Plain prose.
-                    cleaned = _preprocess_for_tts(g4)
+                    cleaned = _preprocess_for_tts(_close_heading_like_blocks(g4))
                     if cleaned.strip():
                         sub = _split_into_chunks(
                             cleaned,
                             phoneme_ceiling=_STREAM_PHONEME_CEILING,
                             lead_phoneme_ceilings=_LEAD_PHONEME_CEILINGS,
+                            sentence_ceiling=_PHONEME_CEILING,
                         )
                         chunks.extend(sub)
 
