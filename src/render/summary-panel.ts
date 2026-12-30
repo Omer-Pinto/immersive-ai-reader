@@ -341,17 +341,57 @@ export function initSummaryPanel(opts: AiPanelOptions): AiPanelController {
   let bookKey: string | null = null;
   let conversation: Conversation | null = null;
   let running = false;
+  /** The folded messages of the open conversation ("<turn number>:you|ai"). */
+  const folded = new Set<string>();
 
-  /** One message: who said it (small label) above a bubble. */
-  function message(who: "you" | "ai", bubbleClass: string): { row: HTMLElement; bubble: HTMLElement } {
+  /**
+   * One message: who said it (small label) above a bubble. With a `foldKey`
+   * the label is a button that folds the bubble down to its first line, and
+   * unfolds it again; a click on the folded line unfolds too.
+   */
+  function message(
+    who: "you" | "ai",
+    bubbleClass: string,
+    text: string,
+    foldKey?: string,
+  ): { row: HTMLElement; bubble: HTMLElement } {
     const row = document.createElement("div");
     row.className = `ai-msg ai-msg--${who}`;
-    const label = document.createElement("div");
-    label.className = "ai-msg-who";
-    label.textContent = who === "you" ? "You" : "Claude";
+    const name = who === "you" ? "You" : "Claude";
     const bubble = document.createElement("div");
     bubble.className = `ai-bubble ${bubbleClass}`;
-    row.append(label, bubble);
+    if (foldKey === undefined) {
+      const label = document.createElement("div");
+      label.className = "ai-msg-who";
+      label.textContent = name;
+      row.append(label, bubble);
+      return { row, bubble };
+    }
+    const label = document.createElement("button");
+    label.type = "button";
+    label.className = "ai-msg-who ai-msg-fold";
+    label.textContent = name;
+    // The folded form: the message's first line, cut with "…".
+    const preview = document.createElement("div");
+    preview.className = "ai-bubble ai-fold-preview";
+    preview.textContent = text.replace(/[`*#]/g, "").replace(/\s+/g, " ").trim();
+    const apply = (): void => {
+      const isFolded = folded.has(foldKey);
+      row.classList.toggle("ai-msg--folded", isFolded);
+      bubble.hidden = isFolded;
+      preview.hidden = !isFolded;
+      label.setAttribute("aria-expanded", isFolded ? "false" : "true");
+      label.title = isFolded ? "Unfold this message" : "Fold this message";
+    };
+    const toggle = (): void => {
+      if (folded.has(foldKey)) folded.delete(foldKey);
+      else folded.add(foldKey);
+      apply();
+    };
+    label.addEventListener("click", toggle);
+    preview.addEventListener("click", toggle);
+    apply();
+    row.append(label, bubble, preview);
     return { row, bubble };
   }
 
@@ -363,12 +403,14 @@ export function initSummaryPanel(opts: AiPanelOptions): AiPanelController {
 
   function renderConversation(): void {
     resultArea.replaceChildren();
+    let shown = 0;
     for (const turn of conversation?.turns ?? []) {
       const el = document.createElement("div");
       el.className = "ai-turn";
-      const ask = message("you", "ai-turn-ask");
+      const n = shown++;
+      const ask = message("you", "ai-turn-ask", turn.ask, `${n}:you`);
       ask.bubble.textContent = turn.ask;
-      const answer = message("ai", "ai-turn-answer");
+      const answer = message("ai", "ai-turn-answer", turn.answer, `${n}:ai`);
       renderAnswer(answer.bubble, turn.answer);
       el.append(ask.row, answer.row);
       resultArea.appendChild(el);
@@ -383,6 +425,7 @@ export function initSummaryPanel(opts: AiPanelOptions): AiPanelController {
   clearBtn.addEventListener("click", () => {
     if (bookKey !== null) clearConversation(bookKey);
     conversation = null;
+    folded.clear();
     renderConversation();
     showStatus("Conversation cleared. The next Run starts a new one.", "info");
   });
@@ -531,9 +574,10 @@ export function initSummaryPanel(opts: AiPanelOptions): AiPanelController {
     // Show the question at once, with a waiting bubble until the answer comes.
     const pending = document.createElement("div");
     pending.className = "ai-pending";
-    const pendingAsk = message("you", "ai-pending-ask");
-    pendingAsk.bubble.textContent = question || `Summarise ${scope}`;
-    const pendingAnswer = message("ai", "ai-pending-answer");
+    const pendingText = question || `Summarise ${scope}`;
+    const pendingAsk = message("you", "ai-pending-ask", pendingText);
+    pendingAsk.bubble.textContent = pendingText;
+    const pendingAnswer = message("ai", "ai-pending-answer", "");
     pendingAnswer.bubble.innerHTML = '<span class="ai-dots" aria-label="Waiting for the answer"><i></i><i></i><i></i></span>';
     pending.append(pendingAsk.row, pendingAnswer.row);
     resultArea.appendChild(pending);
@@ -601,6 +645,7 @@ export function initSummaryPanel(opts: AiPanelOptions): AiPanelController {
   return {
     setBook(key: string | null): void {
       bookKey = key;
+      folded.clear();
       conversation = key === null ? null : loadConversation(key);
       renderConversation();
       showStatus("", "info");
@@ -1027,9 +1072,14 @@ function injectStyles(): void {
       display: flex;
       flex-direction: column;
       gap: 1.1rem;
-      font-size: 0.84rem;
-      line-height: 1.55;
-      color: var(--text);
+      /* A calm reading face, smaller than the app's own text. Each device
+         uses the first of these it has. */
+      font-family: "Avenir Next", Avenir, "Segoe UI Variable Text", "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+      font-size: 0.78rem;
+      line-height: 1.6;
+      letter-spacing: 0.005em;
+      -webkit-font-smoothing: antialiased;
+      color: color-mix(in srgb, var(--text) 92%, var(--bg));
       scrollbar-width: thin;
       scrollbar-color: color-mix(in srgb, var(--text) 28%, transparent) transparent;
     }
@@ -1063,7 +1113,34 @@ function injectStyles(): void {
       color: var(--text-muted);
       opacity: 0.75;
       padding: 0 0.35rem;
+      font-family: inherit;
     }
+    /* The name is the fold button: a small arrow shows the state */
+    .ai-msg-fold {
+      background: none;
+      border: none;
+      cursor: pointer;
+      border-radius: 4px;
+      line-height: 1.5;
+    }
+    .ai-msg-fold::before {
+      content: "▾";
+      display: inline-block;
+      width: 1.1em;
+      font-size: 1.15em;
+    }
+    .ai-msg--folded .ai-msg-fold::before { content: "▸"; }
+    .ai-msg-fold:hover { opacity: 1; color: var(--text); }
+    .ai-fold-preview {
+      white-space: nowrap !important;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      cursor: pointer;
+      opacity: 0.7;
+      padding-top: 0.3rem;
+      padding-bottom: 0.3rem;
+    }
+    .ai-fold-preview:hover { opacity: 1; }
     .ai-bubble {
       padding: 0.5rem 0.75rem;
       border-radius: 14px;
@@ -1104,7 +1181,7 @@ function injectStyles(): void {
     .ai-turn-answer code,
     .ai-turn-answer pre {
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 0.92em;
+      font-size: 0.95em;
       background: color-mix(in srgb, var(--text) 9%, transparent);
       border-radius: 4px;
     }
@@ -1166,10 +1243,10 @@ function injectStyles(): void {
       color: var(--text);
       border: 1px solid var(--border);
       border-radius: 10px;
-      font-size: 0.84rem;
+      font-size: 0.8rem;
       resize: none;
-      font-family: inherit;
-      line-height: 1.45;
+      font-family: "Avenir Next", Avenir, "Segoe UI Variable Text", "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+      line-height: 1.5;
       transition: border-color 0.15s;
       scrollbar-width: thin;
     }
