@@ -942,13 +942,17 @@ function injectStyles(): void {
       flex-direction: column;
     }
 
-    /* ---- Single row: NEVER wraps ---- */
+    /* ---- One row while there is room; when the reader column is narrow (a
+       side panel is open) the controls wrap onto more lines instead of
+       spilling over the panel beside it. ---- */
     .narrate-row--single {
       display: flex;
       align-items: center;
-      flex-wrap: nowrap;
+      flex-wrap: wrap;
       gap: 0.35rem;
       min-height: 2.5rem;
+      min-width: 0;
+      padding: 0.3rem 0;
     }
 
     /* ---- Left nav slot ---- */
@@ -1051,8 +1055,9 @@ function injectStyles(): void {
       display: inline-flex;
       align-items: center;
       gap: 0.3rem;
-      flex-shrink: 0;
-      flex-wrap: nowrap;
+      flex-shrink: 1;
+      min-width: 0;
+      flex-wrap: wrap;
     }
 
     /* Seek slider: the ONE element that grows */
